@@ -12,7 +12,8 @@
     "memory.query",
     "core.read",
     "projects.read",
-    "finance.read"
+    "finance.read",
+    "email.read"
   ],
   "organization": {
     "title": "CEO",

@@ -7,8 +7,8 @@
       "baseURL": "https://openrouter.ai/api/v1",
       "modelEnv": "OPENROUTER_MODEL",
       "apiKeyEnv": "OPENROUTER_API_KEY",
-      "maxOutputTokens": 16000,
-      "timeoutMs": 90000,
+      "maxOutputTokens": 24000,
+      "timeoutMs": 240000,
       "maxRetries": 0,
       "structuredOutputMethod": "jsonMode"
     },
@@ -39,7 +39,7 @@
       "modelEnv": "OPENROUTER_MODEL",
       "apiKeyEnv": "OPENROUTER_API_KEY",
       "maxOutputTokens": 4000,
-      "timeoutMs": 30000,
+      "timeoutMs": 60000,
       "maxRetries": 0,
       "structuredOutputMethod": "jsonMode"
     },

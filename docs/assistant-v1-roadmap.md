@@ -82,7 +82,9 @@ guarda el refresh token cifrado. Dependencia nueva: `google-auth-library` (solo 
 OAuth2; las llamadas a la API de Gmail son `fetch()` directo vía `client.request()`, mismo
 patrón que `clickup.read`, no el paquete `googleapis` completo).
 
-`allowedTools` activo para v1 solo en `content`: `cm` (CommunityManager) quedó fuera a propósito
+`allowedTools` activo para v1 en `content` (`email.draft` + `email.read`) y, desde 2026-11-12,
+`email.read` también en `ceo` — para que la coordinación general tenga visión de lo que llega
+(facturas de proveedores, avisos) sin poder redactar correo. `cm` (CommunityManager) quedó fuera a propósito
 — solo tiene capacidad `department.plan`, que siempre se enruta por `delegate()`, nunca por
 `execute()`, así que un `allowedTools` ahí nunca se dispararía (configuración muerta). Ampliar
 a más agentes con capacidad de ejecución directa es, como con `pdf.generate`, una línea por

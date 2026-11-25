@@ -17,14 +17,24 @@ export type FireNotification = {
 
 const DEFAULT_MAX_PER_HOUR = 10;
 const DEFAULT_FAILURE_THRESHOLD = 3;
+// Cada invocación real (startScheduled o continueScheduled) está acotada por
+// VERIDIS_OFFICE_MAX_TURNS (5 por defecto) y puede devolver el control con el expediente
+// todavía 'active' sin terminar — nadie hace el clic de "Avanzar" que haría un humano en el
+// panel. Este tope limita cuántas veces fireOnce reintenta por su cuenta antes de dejarlo
+// 'active' para que un humano lo revise; no es el límite de turnos de cada llamada (ese es
+// maxTurns), es el límite de llamadas que encadena un solo disparo de cron.
+const DEFAULT_MAX_CONTINUATIONS = 10;
 
-// Dispara una tarea programada una sola vez. Todo el estado se lee de una sola fuente de
-// verdad fresca (la fila que devuelve el UPDATE de reclamo), nunca de una copia guardada en
-// memoria — así el conteo de fallos consecutivos y el candado de solapamiento siempre reflejan
-// lo que de verdad hay en la base, sin importar cuántas veces se haya disparado antes.
+// Dispara una tarea programada una sola vez (desde la perspectiva del cron: un disparo). Por
+// dentro puede encadenar varias invocaciones reales si el expediente queda 'active' sin
+// pregunta pendiente tras la primera — ver DEFAULT_MAX_CONTINUATIONS. Todo el estado se lee de
+// una sola fuente de verdad fresca (la fila que devuelve el UPDATE de reclamo), nunca de una
+// copia guardada en memoria — así el conteo de fallos consecutivos y el candado de solapamiento
+// siempre reflejan lo que de verdad hay en la base, sin importar cuántas veces se haya disparado
+// antes.
 export async function fireOnce(
  pool: Pool, office: OfficeRuntime, scheduleId: string,
- options: { maxPerHour?: number; failureThreshold?: number; notify?: (n: FireNotification) => void } = {},
+ options: { maxPerHour?: number; failureThreshold?: number; maxContinuations?: number; notify?: (n: FireNotification) => void } = {},
 ): Promise<FireResult> {
  const orderId = randomUUID();
  // Reclamo atómico: esto es lo único que de verdad evita que dos disparos se encimen si el
@@ -52,10 +62,19 @@ export async function fireOnce(
  }
 
  const scope = AccessScope.parse(row.scope);
+ const maxContinuations = options.maxContinuations ?? DEFAULT_MAX_CONTINUATIONS;
  let outcome: 'completed' | 'paused' | 'active' | 'error';
  let detail: FireNotification['detail'] = null;
  try {
-  const result = await office.startScheduled(scope, row.objective_template, scheduleId, orderId);
+  let result = await office.startScheduled(scope, row.objective_template, scheduleId, orderId);
+  // Sigue sola mientras el expediente quede 'active' sin pregunta pendiente: eso significa que
+  // la última invocación solo se quedó sin turnos (maxTurns), no que esté esperando a un humano
+  // — lo mismo que haría un humano haciendo clic en "Avanzar" otra vez, pero sin que haga falta
+  // que alguien esté mirando. Una pregunta pendiente (interrupted) sí para el bucle: eso solo lo
+  // resuelve un humano.
+  for (let i = 0; i < maxContinuations && (result.order as { status: string }).status === 'active' && !result.interrupted; i++) {
+   result = await office.continueScheduled(scope, orderId);
+  }
   detail = result;
   const status = (result.order as { status: string }).status;
   outcome = status === 'completed' ? 'completed' : status === 'paused' ? 'paused' : 'active';
@@ -90,7 +109,7 @@ export class Scheduler {
  private jobs = new Map<string, Cron>();
  constructor(
   private readonly pool: Pool, private readonly office: OfficeRuntime,
-  private readonly options: { maxPerHour?: number; failureThreshold?: number; notify?: (n: FireNotification) => void } = {},
+  private readonly options: { maxPerHour?: number; failureThreshold?: number; maxContinuations?: number; notify?: (n: FireNotification) => void } = {},
  ) {}
 
  async start() {

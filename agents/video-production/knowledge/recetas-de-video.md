@@ -164,10 +164,12 @@ Fuentes: [Content Lessons from the #1 YouTuber's Leaked Memo](https://zackchewni
    si el tipo ya tiene archivo propio (launch, explainer, música, datos, vertical, 3D, personaje).
    Las recetas de este documento rellenan el hueco que esas referencias no cubren todavía
    (viral genérico, "sabías que", listicle, tutorial, testimonial, frameworks de ads clásicos).
-3. Este archivo **no está enlazado todavía en `config.json`** de `video-production` (no llega al
-   prompt de cada llamada real del agente) — es referencia de trabajo para quien construye el video
-   en esta sesión. Enlazarlo es una decisión aparte (consume parte del presupuesto de conocimiento
-   por puesto, máx. 10 documentos / 64 KB — ver `docs/office-architecture.md`).
+3. Este archivo sigue **sin enlazarse completo en `config.json`** de `video-production` (decisión
+   2026-11-16): con los 7 documentos ya enlazados a ~56.8 KB, agregar este archivo completo (13.5 KB)
+   se pasaría del presupuesto de 64 KB por puesto (`docs/office-architecture.md`). En su lugar,
+   `instructions.md` (que sí se carga siempre, sin presupuesto) tiene una tabla resumida de
+   "receta por objetivo de distribución" con lo esencial — este archivo sigue siendo la referencia
+   completa, con fuentes, para leer tú mismo al construir.
 
 ## Caso real ya trabajado (no solo teoría)
 

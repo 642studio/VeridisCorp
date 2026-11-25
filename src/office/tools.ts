@@ -20,6 +20,7 @@ import { REPO_TOOLS } from './repo-tools.js';
 import { CORE_TOOLS, CORE_WRITE_TOOLS } from './core-tools.js';
 import { CORE_API_READ_TOOLS, CORE_API_WRITE_TOOLS, PROJECT_READ_TOOLS, PROJECT_WRITE_TOOLS } from './core-api-tools.js';
 import { FINANCE_TOOLS } from './finance-tools.js';
+import { FINANCE_API_TOOLS, FINANCE_PDF_TOOLS } from './finance-api-tools.js';
 import { MCP_TOOLS } from './mcp-tools.js';
 import { analyzeRenderedVideo, normalizeRenderedAudio, type ShellRunner } from './video-qc.js';
 
@@ -871,7 +872,7 @@ export const gmailDraftTool = tool(
     const raw = toBase64Url(buildMimeMessage(to, subject, body));
     const response = await client.request<{ id: string }>({
       url: 'https://gmail.googleapis.com/gmail/v1/users/me/drafts', method: 'POST',
-      data: { message: { raw } },
+      data: { message: { raw } }, signal: AbortSignal.timeout(20000),
     });
     return JSON.stringify({ draftId: response.data.id, webLink: 'https://mail.google.com/mail/u/0/#drafts' });
   },
@@ -888,27 +889,27 @@ type GmailMessageList = { messages?: { id: string }[] };
 type GmailMessage = { id: string; snippet?: string; payload?: { headers?: { name: string; value: string }[] } };
 const gmailReadSchema = z.object({
   query: z.string().trim().max(200).default('').describe('Consulta de búsqueda de Gmail (p. ej. "from:cliente@dominio.com"), o vacío para los más recientes'),
-  limit: z.number().int().min(1).max(10).default(5),
+  limit: z.number().int().min(1).max(5).default(5),
 }).strict();
 export const gmailReadTool = tool(
   async ({ query, limit }: z.infer<typeof gmailReadSchema>) => {
     const client = requireGoogleClient();
     const list = await client.request<GmailMessageList>({
       url: 'https://gmail.googleapis.com/gmail/v1/users/me/messages',
-      params: { q: query || undefined, maxResults: limit },
+      params: { q: query || undefined, maxResults: limit }, signal: AbortSignal.timeout(20000),
     });
     const ids = list.data.messages ?? [];
     if (!ids.length) return 'Sin mensajes reales encontrados para esa consulta.';
     const messages = await Promise.all(ids.map((m) => client.request<GmailMessage>({
       url: `https://gmail.googleapis.com/gmail/v1/users/me/messages/${m.id}`,
-      params: { format: 'metadata', metadataHeaders: ['Subject', 'From', 'Date'] },
+      params: { format: 'metadata', metadataHeaders: ['Subject', 'From', 'Date'] }, signal: AbortSignal.timeout(20000),
     }).then((r) => r.data)));
     const results = messages.map((msg) => ({
       id: msg.id,
       subject: msg.payload?.headers?.find((h) => h.name === 'Subject')?.value ?? '(sin asunto)',
       from: msg.payload?.headers?.find((h) => h.name === 'From')?.value ?? '',
       date: msg.payload?.headers?.find((h) => h.name === 'Date')?.value ?? '',
-      snippet: msg.snippet ?? '',
+      snippet: (msg.snippet ?? '').slice(0, 180),
     }));
     return JSON.stringify(results);
   },
@@ -943,7 +944,7 @@ export const driveUploadTool = tool(
       url: 'https://www.googleapis.com/upload/drive/v3/files', method: 'POST',
       params: { uploadType: 'multipart', fields: 'id,webViewLink' },
       headers: { 'Content-Type': `multipart/related; boundary=${DRIVE_BOUNDARY}` },
-      data: buildDriveMultipart({ name: title }, content, mimeType),
+      data: buildDriveMultipart({ name: title }, content, mimeType), signal: AbortSignal.timeout(20000),
     });
     return JSON.stringify({ fileId: response.data.id, webViewLink: response.data.webViewLink });
   },
@@ -979,7 +980,7 @@ export const calendarCreateEventTool = tool(
         start: { dateTime: start }, end: { dateTime: end },
         ...(attendees?.length ? { attendees: attendees.map((email) => ({ email })) } : {}),
         ...(withMeetLink ? { conferenceData: { createRequest: { requestId: randomUUID() } } } : {}),
-      },
+      }, signal: AbortSignal.timeout(20000),
     });
     const meetLink = response.data.hangoutLink ?? response.data.conferenceData?.entryPoints?.find((e) => e.entryPointType === 'video')?.uri;
     return JSON.stringify({ eventId: response.data.id, htmlLink: response.data.htmlLink, ...(meetLink ? { meetLink } : {}) });
@@ -1004,13 +1005,13 @@ export const sheetsCreateTool = tool(
     const client = requireGoogleClient();
     const created = await client.request<SheetsCreateResponse>({
       url: 'https://sheets.googleapis.com/v4/spreadsheets', method: 'POST',
-      data: { properties: { title } },
+      data: { properties: { title } }, signal: AbortSignal.timeout(20000),
     });
     const values = [...(headers ? [headers] : []), ...(rows ?? [])];
     if (values.length) {
       await client.request({
         url: `https://sheets.googleapis.com/v4/spreadsheets/${created.data.spreadsheetId}/values/A1:append`,
-        method: 'POST', params: { valueInputOption: 'RAW' }, data: { values },
+        method: 'POST', params: { valueInputOption: 'RAW' }, data: { values }, signal: AbortSignal.timeout(20000),
       });
     }
     return JSON.stringify({ spreadsheetId: created.data.spreadsheetId, spreadsheetUrl: created.data.spreadsheetUrl });
@@ -1028,7 +1029,7 @@ export const meetCreateSpaceTool = tool(
   async () => {
     const client = requireGoogleClient();
     const response = await client.request<MeetSpaceResponse>({
-      url: 'https://meet.googleapis.com/v2/spaces', method: 'POST', data: {},
+      url: 'https://meet.googleapis.com/v2/spaces', method: 'POST', data: {}, signal: AbortSignal.timeout(20000),
     });
     return JSON.stringify({ meetingUri: response.data.meetingUri, meetingCode: response.data.meetingCode });
   },
@@ -1058,7 +1059,7 @@ export const slidesCreateTool = tool(
   async ({ title, slides }: z.infer<typeof slidesCreateSchema>) => {
     const client = requireGoogleClient();
     const created = await client.request<SlidesCreateResponse>({
-      url: 'https://slides.googleapis.com/v1/presentations', method: 'POST', data: { title },
+      url: 'https://slides.googleapis.com/v1/presentations', method: 'POST', data: { title }, signal: AbortSignal.timeout(20000),
     });
     const presentationId = created.data.presentationId;
     const requests: Record<string, unknown>[] = [];
@@ -1075,7 +1076,7 @@ export const slidesCreateTool = tool(
       requests.push({ insertText: { objectId: titleId, insertionIndex: 0, text: slide.heading } });
       requests.push({ insertText: { objectId: bodyId, insertionIndex: 0, text: slide.bullets.map((b) => `• ${b}`).join('\n') } });
     });
-    await client.request({ url: `https://slides.googleapis.com/v1/presentations/${presentationId}:batchUpdate`, method: 'POST', data: { requests } });
+    await client.request({ url: `https://slides.googleapis.com/v1/presentations/${presentationId}:batchUpdate`, method: 'POST', data: { requests }, signal: AbortSignal.timeout(20000) });
     return JSON.stringify({ presentationId, url: `https://docs.google.com/presentation/d/${presentationId}/edit` });
   },
   {
@@ -1253,7 +1254,8 @@ const OFFICE_TOOLS: Record<string, StructuredToolInterface | StructuredToolInter
   'core.write': [...CORE_WRITE_TOOLS, ...CORE_API_WRITE_TOOLS],
   'projects.read': PROJECT_READ_TOOLS,
   'projects.write': PROJECT_WRITE_TOOLS,
-  'finance.read': FINANCE_TOOLS,
+  'finance.read': [...FINANCE_TOOLS, ...FINANCE_API_TOOLS],
+  'finance.download_pdf': FINANCE_PDF_TOOLS,
   ...MCP_TOOLS,
 };
 

@@ -765,6 +765,22 @@ sustituida, responde `409`.
 ignora en silencio (queda en logs, nunca se responde). **Pendiente**: hoy abre un expediente por
 mensaje; debería usar la misma respuesta rápida del chat ASISTENTE.
 
+### 11.4b Bot de WhatsApp
+
+`src/runtime/whatsapp.ts`: opcional, arranca solo si `office/` está habilitado y
+`VERIDIS_WHATSAPP_AUTH_DIR`/`WHATSAPP_ALLOWED_JIDS` están definidos. Conexión real vía Baileys
+(WebSocket saliente puro hacia los servidores de WhatsApp, sin Puppeteer ni Chromium) — no abre
+puertos nuevos, mismo criterio que Telegram. A diferencia de Telegram no hay token: la sesión vive
+en disco (`useMultiFileAuthState`); sin sesión previa, el primer arranque imprime un QR en los logs
+del servicio para vincular un número real. Reusa `summarizeOrder`/`STATUS_CHECK_PATTERN` de
+`telegram.ts` — los dos canales comparten exactamente la misma lógica de respuesta rápida, cola
+FIFO por chat y resumen de expediente, solo cambia el transporte. Actúa con el principal de
+servicio `whatsapp-bridge` (nunca con la identidad de quien escribe), requiere grant explícito. Un
+jid no autorizado se ignora en silencio, igual que Telegram. Validado en piloto suelto
+(`pilots/whatsapp-baileys/`, fuera del runtime) antes de integrarse aquí: conexión, QR, recepción y
+envío confirmados en local el 2026-11-12. **Pendiente**: aún no se ha movido la sesión al servidor
+Linux de oficina; mismo criterio de "no asumir resuelto" que el resto de este documento.
+
 ### 11.5 Presupuesto por expediente con proyección
 
 `WorkOrder.limits.maxCostMicros` (opcional) se fija al crear cada expediente desde
@@ -1153,6 +1169,7 @@ Fuente: `.env.example`, anotado por sección funcional.
 | `VERIDIS_MEMORY_VAULT_PATH` | Espejo de solo escritura a vault de Obsidian |
 | `VERIDIS_REPOS` | Repositorios git legibles por `repo.read` (`nombre=/ruta,otro=/ruta`) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_ALLOWED_CHAT_IDS` | Puente de Telegram al chat ASISTENTE |
+| `VERIDIS_WHATSAPP_AUTH_DIR` / `WHATSAPP_ALLOWED_JIDS` | Puente de WhatsApp (Baileys) al chat ASISTENTE |
 | `LANGSMITH_TRACING` | Trazas — activar solo tras revisar qué datos se enviarían |
 | `PORT` | Puerto del servidor (`7777` en la instalación real de oficina) |
 

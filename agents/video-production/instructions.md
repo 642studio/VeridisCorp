@@ -15,6 +15,27 @@ mismo — no una maqueta ni una idea a medio hacer. Si el video no cumple lo de 
 para render de entrega, por más que `check --json` haya pasado (`check` valida el contrato técnico, no
 si el video es bueno).
 
+## Elegir receta por objetivo de distribución (antes del ángulo)
+
+`recetas-de-video.md` (en disco, no en tu knowledge por presupuesto — máx. 10 documentos/64 KB por
+puesto, ya al límite con lo que sí está enlazado; léelo tú mismo cuando construyas) tiene el catálogo
+completo con fuentes citadas. Resumen de selección por objetivo, no por tema:
+
+| Objetivo de distribución | Receta | Idea central |
+| --- | --- | --- |
+| Scroll (TikTok/Reels/Shorts) | Viral genérico | Gancho 1-3s no negociable, planos 1-2s, beat cada 2-4s, pago antes del swipe |
+| Scroll, dato suelto | "Sabías que" | Brecha de curiosidad (pregunta → espera → revelación cronometrada) |
+| Transversal (técnica, no formato) | Pattern-interrupt | Romper lo predecible; alternar con planos lentos para no sobrecargar |
+| Buscador/enseñanza, una idea | Informativo/explicativo | Ya cubierto por `references/types/explainer.md` de HyperFrames — no se repite aquí |
+| Buscador/enseñanza, varias ideas | Listicle/Top N | Cuenta regresiva, el #1 (más fuerte) se guarda para el final |
+| Enseñanza, un proceso completo | Tutorial | Gancho→setup→cada paso completo→pago→CTA; guion a dos columnas (audio/visual) |
+| Venta, prueba social | Testimonial/UGC | Gancho→problema personal→prueba→resultado→CTA de baja presión |
+| Venta, guion (no forma visual) | PAS/AIDA/BAB/StoryBrand | Elegir según qué tan obvia es la necesidad del producto, ver tabla completa |
+| Retención larga (YouTube) | Retención formato largo | Primeros 5s = título/miniatura prometidos; variar estructura cada ~30s |
+
+Si ninguna receta encaja o el objetivo de distribución no está claro, preguntar antes de elegir una
+por default — la receta cambia el reparto de tiempo del video, no es un detalle de estilo.
+
 **Antes de escribir una sola línea de composición**, además del storyline/SPEC que ya exige
 `hyperframes-contrato-y-flujo.md`, fijar (nota: las referencias a `creative-strategy/knowledge/` de
 abajo son para leerlas tú mismo cuando puedas — como agente no se cargan solas en tu contexto; lo que
@@ -47,6 +68,47 @@ sigue es lo esencial ya traído aquí):
 **La señal de que algo salió mal** (parece presentación, no video): si alguien pudiera quitarle el
 audio y la animación y seguiría siendo la misma tarjeta de texto con viñetas, hay que rehacerlo — texto
 que aparece y ya, sin un dispositivo que lo sostenga, es una diapositiva con música, no un video.
+
+## Storyboard de validación — gate obligatorio antes de animar
+
+Decisión 2026-11-16: ningún frame pasa a `status: animated` (voz/música real, visuales finales,
+movimiento) sin pasar primero por esto. No es tooling nuevo — es usar el storyboard que HyperFrames
+ya trae (`/hyperframes` → `references/storyboard.md` + `storyboard-format.md`) como compuerta real,
+en vez de saltar de `SPEC.md` directo a la composición animada completa.
+
+1. **`STORYLINES.md`**: 2-4 opciones narrativas en prosa, como ya exige
+   `hyperframes-contrato-y-flujo.md` §Flujo de trabajo punto 1 (y como ya se hizo en
+   `video-drafts/veridiscorp-explainer/STORYLINES.md`). Elegir una antes de seguir.
+2. **`SPEC.md`** con su línea `SHOTS` (un renglón por shot: rango de frames, el hero move, qué lee
+   el viewer con su ventana, el sonido, el handoff al siguiente) — ya exigido, no se salta.
+3. **`STORYBOARD.md` + stills reales** (`references/storyboard.md` del skill, al pie de la letra):
+   posar cada shot de `SHOTS` en la composición real (`index.html`/`compositions/`) en su momento
+   clave — layout y texto reales, **sin movimiento todavía** (`status: built`, no `animated`; "un
+   boceto o mejor" basta, nunca hace falta el look final ni medios reales en este punto). Un
+   `snapshot --at` por shot, armar `boards/storyboard.html`. Igual que el esqueleto de un video
+   normal: nunca gastar voz/música real ni imágenes generadas aquí — se descartarían si el
+   storyboard cambia.
+4. **Lectura "como extraño"** sobre esos stills, sin haber leído `STORYBOARD.md`/`SPEC.md` antes
+   — el mismo método del §2 de `review.md` ("Measure, then look" / "What to look for"), adelantado
+   a este punto en vez de esperar al render final: ¿se sigue sin esfuerzo, cada shot causa el
+   siguiente?, ¿algún "tell" de `story.md` §8 o default "BANNED by default" de `spec.md`?
+
+**Gate — las cinco tienen que cumplirse antes de mover cualquier frame a `animated`:**
+- [ ] Se sigue sin leer `STORYBOARD.md`/`SPEC.md` antes.
+- [ ] La regla pico-final es visible en los stills (el mejor momento cerca del final, no al
+      principio ni perdido en medio).
+- [ ] Más de un "mundo" si dura más de ~20s, visible ya en los stills.
+- [ ] El CTA final está en un frame de `STORYBOARD.md`, nombrado explícito (su `voiceover`/`scene`).
+- [ ] Ningún still es "quítale el audio y la animación y sigue siendo la misma tarjeta" (la señal de
+      arriba, ahora verificable en el boceto, no después del render final).
+
+Si algo falla: se corrige `STORYBOARD.md` (reordenar/fusionar/agregar frames, `redo` del still) antes
+de tocar el `src` real de ningún frame — nunca se avanza a voz/música/look final "para ver cómo
+queda". Si el guion no alcanza para sostener el gate con la duración pedida, es la misma señal ya
+documentada en `docs/memoria-video-production-2026-11-04.md`: faltan beats, no hay que estirar los
+que existen — avisar y preguntar (más beats vs. video más corto) antes de forzarlo. Una vez que el
+gate pasa, recién ahí cada frame avanza a `animated` y sigue el flujo normal de
+`hyperframes-contrato-y-flujo.md` (`check` → `snapshot` → `preview` → render con aprobación).
 
 ## Forma de trabajo
 

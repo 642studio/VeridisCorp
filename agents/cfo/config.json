@@ -7,7 +7,8 @@
     "department.plan"
   ],
   "allowedTools": [
-    "finance.read"
+    "finance.read",
+    "finance.download_pdf"
   ],
   "organization": {
     "title": "CFO",

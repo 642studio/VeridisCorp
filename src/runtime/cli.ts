@@ -27,6 +27,7 @@ import { MemoryStore, companyMemoryScope } from './memory-store.js';
 import { createEmbedder, embeddingProfileFromEnv } from './embeddings.js';
 import { exportAllValidatedToVault, vaultPathFromEnv } from './memory-export.js';
 import { startTelegramBridge, telegramConfigFromEnv, callTelegram, summarizeOrder, type TelegramConfig } from './telegram.js';
+import { startWhatsAppBridge, whatsappConfigFromEnv, type WhatsAppConfig } from './whatsapp.js';
 import type { FireNotification } from './scheduler.js';
 
 // Un solo cliente OAuth2, un solo listener de autorización, un solo refresh token guardado
@@ -219,6 +220,27 @@ function notifyTelegramOfFire(config: TelegramConfig): (n: FireNotification) => 
  };
 }
 
+// Mismo criterio que notifyTelegramOfFire: reusa summarizeOrder, avisa a todos los jids
+// autorizados, nunca solo al que preguntó por última vez. Si hay grupo de equipo configurado,
+// también le avisa ahí — una rutina programada no la disparó nadie del grupo, pero igual le
+// interesa al equipo completo, no solo a quien tenga el DM.
+function notifyWhatsAppOfFire(config: WhatsAppConfig, send: (jid: string, text: string) => void): (n: FireNotification) => void {
+ return (n) => {
+  const text = n.detail ? summarizeOrder(n.detail) : '⚠️ La rutina programada falló antes de poder abrir expediente; revisa los logs.';
+  const full = n.disabled ? `${text}\n\n🛑 Esta rutina se desactivó tras fallos consecutivos — hay que revisarla antes de reactivarla.` : text;
+  for (const jid of config.allowedJids) send(jid, full);
+  if (config.teamGroupJid) send(config.teamGroupJid, full);
+ };
+}
+
+// Telegram y WhatsApp pueden estar activos a la vez; el scheduler solo acepta un `notify`, así
+// que aquí se combinan en uno que llama a los que de verdad estén configurados.
+function combineNotifiers(fns: Array<((n: FireNotification) => void) | undefined>): ((n: FireNotification) => void) | undefined {
+ const active = fns.filter((fn): fn is (n: FireNotification) => void => Boolean(fn));
+ if (!active.length) return undefined;
+ return (n) => { for (const fn of active) fn(n); };
+}
+
 async function main() {
  const [command, configFile, tokenFile] = process.argv.slice(2);
  if (!process.env.DATABASE_URL) throw new Error('Falta DATABASE_URL');
@@ -252,8 +274,10 @@ async function main() {
   // VERIDIS_OFFICE_MAX_COST_MICROS, que además exige precios en VERIDIS_PRICES_FILE).
   let office: OfficeRuntime | undefined;
   // Declarado aquí (no dentro del bloque de abajo) para que el scheduler, más adelante, pueda
-  // avisar por el mismo canal sin levantar un segundo puente ni duplicar config de Telegram.
+  // avisar por el mismo canal sin levantar un segundo puente ni duplicar config de Telegram/WhatsApp.
   let telegramConfig: TelegramConfig | null = null;
+  let whatsappConfig: WhatsAppConfig | null = null;
+  let whatsappSend: ((jid: string, text: string) => void) | null = null;
   if (process.env.VERIDIS_OFFICE_ENABLED === 'true') {
    // Mismo criterio que Gmail: no bloquea el arranque si el proveedor de embeddings no responde;
    // memory_write/memory_query (herramientas) y /office/memory (endpoint humano) simplemente
@@ -294,6 +318,8 @@ async function main() {
    }
    telegramConfig = telegramConfigFromEnv(serviceScope);
    if (telegramConfig) startTelegramBridge(office, telegramConfig);
+   whatsappConfig = whatsappConfigFromEnv(serviceScope);
+   if (whatsappConfig) whatsappSend = startWhatsAppBridge(office, whatsappConfig, pool).send;
   }
   await loadGmailClient(pool);
   await loadMetaClient(pool);
@@ -304,7 +330,11 @@ async function main() {
   if (office && process.env.VERIDIS_SCHEDULER_ENABLED === 'true') {
    scheduler = new Scheduler(pool, office, {
     maxPerHour: z.coerce.number().int().positive().parse(process.env.VERIDIS_SCHEDULER_MAX_PER_HOUR ?? '10'),
-    notify: telegramConfig ? notifyTelegramOfFire(telegramConfig) : undefined,
+    maxContinuations: z.coerce.number().int().nonnegative().parse(process.env.VERIDIS_SCHEDULER_MAX_CONTINUATIONS ?? '10'),
+    notify: combineNotifiers([
+     telegramConfig ? notifyTelegramOfFire(telegramConfig) : undefined,
+     whatsappConfig && whatsappSend ? notifyWhatsAppOfFire(whatsappConfig, whatsappSend) : undefined,
+    ]),
    });
    await scheduler.start();
   }

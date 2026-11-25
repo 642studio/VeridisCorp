@@ -6,3 +6,8 @@ dist/
 .DS_Store
 .hyperframes/
 video-drafts/
+# Sesión de Baileys (src/runtime/whatsapp.ts): es una credencial, nunca se commitea.
+/auth_info_whatsapp/
+# Config local de Claude Code/Desktop para el servidor MCP (src/mcp-server/, ver
+# docs/mcp-server-design.md): trae un VERIDIS_MCP_SESSION_TOKEN real, igual que .env.
+.mcp.json
