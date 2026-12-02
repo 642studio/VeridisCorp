@@ -61,7 +61,7 @@ export const financeListInvoicesTool = tool(
     const { rows } = await db().query(
       `select uuid_sat, direction, emitter, receiver, total, currency, status, invoice_date, paid_at
        from public.finance_invoices
-       where client_id = $1 and ($2::text is null or status = $2)
+       where client_id = $1 and ($2::finance_invoice_status is null or status = $2::finance_invoice_status)
        order by invoice_date desc
        limit $3`,
       [found.id, status ?? null, limit],
