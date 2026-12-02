@@ -22,6 +22,7 @@
     "status": "tsx src/cli.ts status",
     "runtime:db": "tsx src/runtime/cli.ts migrate",
     "runtime:serve": "tsx src/runtime/cli.ts serve",
+    "mcp:serve": "tsx src/mcp-server/cli.ts",
     "runtime:provision": "tsx src/runtime/cli.ts provision",
     "runtime:totp-enroll": "tsx src/runtime/cli.ts totp-enroll",
     "runtime:gmail-authorize": "tsx src/runtime/cli.ts gmail-authorize",
