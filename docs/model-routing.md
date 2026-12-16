@@ -221,3 +221,218 @@ respuesta y conteo de tokens de Anthropic en vivo — igual que se hizo con los 
 las secciones anteriores. La asignación es un punto de partida, no un benchmark; se ajusta con los
 mismos criterios de costo/riesgo que las secciones previas en cuanto haya datos reales de uso.
 
+## 2026-11-08: Hardware real de `veridis-oficina` confirmado por SSH — corrige los modelos locales descritos arriba
+
+Fecha: 2026-11-08. Motivo: evaluar si convenía sumar un modelo de NVIDIA (familia Nemotron) a `local-general`. Al conectar por SSH a `veridis-oficina`, el hardware y los modelos realmente configurados no coinciden con lo que describen las secciones anteriores de este documento.
+
+**Hardware real:**
+- CPU: AMD FX-6300, 6 núcleos (arquitectura Piledriver, ~2012). Ollama carga el backend `libggml-cpu-piledriver.so`.
+- GPU: sí hay una — AMD Radeon RX 570 (driver `amdgpu`, cómputo vía Vulkan/Mesa `RADV POLARIS10`). `nvidia-smi` no la detecta porque es AMD, no NVIDIA; no es una falla de configuración. Confirmado en `journalctl -u ollama` que Ollama la usa y vuelca el 100% de las capas de ambos modelos instalados a la GPU (`offloaded 13/13` en el de 4B, `37/37` en el de 8B). No tiene ROCm instalado, y tampoco aplicaría bien: las versiones recientes de ROCm dejaron de soportar Polaris. `lspci` identifica el modelo por subsistema como "Pulse 4GB", pero la consulta directa de Ollama a la tarjeta en runtime reporta 8192 MiB de VRAM — tomo el dato de Ollama como más confiable por venir de una consulta directa al dispositivo, pero la cifra exacta de VRAM queda sin resolver del todo.
+- RAM: 7.7 GiB totales, con margen muy ajustado al momento de revisar (192 MiB libres, ~3.3 GiB "available" contando cache reutilizable); swap de 4 GiB con 1.5 GiB en uso.
+
+**Modelos realmente configurados hoy** (confirmado en `/home/seis/VeridisCorp/.env` y `ollama list` en el propio servidor; no coincide con lo descrito en las secciones de arriba de este mismo documento):
+- `OLLAMA_MODEL=huihui_ai/qwen3-abliterated:8b` para el perfil `uncensored` — no `qwen3-coder-abliterated:30b`, como dice la sección "Perfil local de código con Ollama" más arriba.
+- `OLLAMA_GENERAL_MODEL=huihui_ai/qwen3-abliterated:4b` para `local-general` — no el 8B que se asumía en `competitive-strategy.md`.
+
+No se determinó cuándo ni por qué cambió esta asignación entre el 2026-10-24 (última fecha confirmada de la sección anterior) y hoy. Es posible que el modelo de 30B se haya probado en otro entorno, o que se haya reducido después por los límites reales de esta VPS: un 30B en Q4_K_M (~20GB) no cabe físicamente en 7.7GiB de RAM de sistema. Queda como discrepancia documentada, no resuelta — las secciones anteriores describen lo que se creía o se probó en su momento, no lo que hay instalado hoy.
+
+**Conclusión sobre Nemotron (NVIDIA) para este servidor:** no conviene. El techo real es ~8GB de VRAM y ~7.7GB de RAM de sistema, ya casi sin margen — no la ausencia de GPU que se asumió al empezar a revisar esto. Eso descarta cualquier Nemotron mediano o grande (Lightning 30B-A3B, Bolt 74B-A9B, Super, Ultra) por el mismo motivo que descarta a Muse Spark Open de Meta: un MoE necesita todos sus expertos cargados en memoria aunque solo use una fracción por token, así que el tamaño total —no el de parámetros activos— es lo que importa para que quepa. El único candidato que entraría por tamaño es Nemotron 3 Nano 4B, mismo rango que el `qwen3-abliterated:4b` ya instalado, pero sin benchmarks confiables de coding/razonamiento encontrados y con el precedente ya documentado arriba (sección "2026-11-01") de que modelos de este tamaño no alcanzan para varios especialistas de `local-general`. La vía que ya funciona para lo que el local no sostiene sigue siendo delegar a la nube (`routine`/`analysis`).
+
+## 2026-11-10: `OPENAI_API_KEY`, `DEEPSEEK_API_KEY` y `GEMINI_API_KEY` inválidas — perfiles gratis de Groq y OpenRouter como respaldo
+
+Fecha: 2026-11-10. Motivo: se probó cada credencial de `.env` con una llamada mínima de solo lectura
+(listar modelos, sin generación) y tres de las seis fallaron con 401:
+
+- `OPENAI_API_KEY` → "Incorrect API key provided" (perfiles `review`, `complex`).
+- `DEEPSEEK_API_KEY` → "Authentication Fails... invalid" (perfiles `routine`, `deepseek-code`, `analysis`).
+- `GEMINI_API_KEY` → "API key not valid" (perfiles `gemini-flash`, `search-google`).
+
+Sí respondieron: `claude-reasoning`/`claude-review` (200, 15 modelos cada una), Brave Search
+(`web.search`, 200 con resultados reales), ClickUp (200, ya no usado por perfiles activos) y
+Ollama local en este Mac (modelo de 30B ya cacheado de una prueba anterior). El efecto práctico es
+mayor que solo esos tres perfiles: casi todos los jefes de departamento coordinan con `analysis`
+o `review` (ver tabla de `agents` arriba), así que una credencial muerta corta la delegación del
+CEO hacia cualquier área antes de llegar al especialista — no hay cambio automático de proveedor
+(ver "Adaptadores" arriba), el nodo queda pendiente.
+
+Mientras se resuelve la facturación real (la cuenta de OpenAI es Business — hay un beneficio de
+créditos de API para Business/Pro elegibles, hasta 500 USD/mes, que hay que vincular aparte de
+arreglar la llave), se agregaron dos perfiles nuevos a `config/models.active.json`, mismo molde que
+DeepSeek/Ollama (adaptador `openai`, `baseURL` propia, `jsonMode`, cero reintentos):
+
+- **`groq-free`**: `https://api.groq.com/openai/v1`, `GROQ_API_KEY`/`GROQ_MODEL`. Sin tarjeta;
+  limita por modelo (del orden de decenas de miles de solicitudes/día según el catálogo vigente de
+  Groq, no verificado todavía en vivo desde esta cuenta).
+- **`openrouter-free`**: `https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`/`OPENROUTER_MODEL`.
+  Sin tarjeta; 50 solicitudes/día hasta acumular 10 USD de compra histórica (sube a 1,000/día
+  después). Los modelos con sufijo `:free` rotan sin aviso — confirmar el identificador vigente en
+  el catálogo de OpenRouter antes de fijar `OPENROUTER_MODEL`, no asumir el de ninguna guía.
+
+`platformOf()` (`src/office/models.ts`) distingue ahora `api.groq.com`→`groq` y
+`openrouter.ai`→`openrouter` para que el desglose de consumo por plataforma no los confunda con
+OpenAI real — mismo motivo que ya distinguía `api.deepseek.com` de `openai` puro.
+
+Ninguno de los dos perfiles está asignado todavía a ningún agente ni etapa — quedan definidos y
+sin usar, igual que `gemini-flash` arriba, hasta tener la llave y confirmar en vivo (`npm run
+office:models`, luego una llamada real con esquema estructurado) qué modelo gratis responde bien
+al formato que exige cada capacidad. Intentar crear cuenta en Groq dio `signup_blocked` sin causa
+clara (reportado por otros usuarios en su foro de comunidad, sin resolución confirmada); se sigue
+con OpenRouter mientras tanto.
+
+Pendiente: llave(s) reales, `GROQ_MODEL`/`OPENROUTER_MODEL` con un identificador confirmado en el
+catálogo vigente de cada proveedor, prueba de conectividad (listar modelos) y una llamada real con
+salida estructurada antes de apuntar ninguna capacidad rota de `routine`/`analysis`/`review` hacia
+estos perfiles.
+
+### Validación real de `openrouter-free` (sin Groq — signup sigue bloqueado)
+
+Fecha: 2026-11-10. Con `OPENROUTER_API_KEY` ya creada (cuenta gratis, sin tarjeta): `GET
+/api/v1/models` devolvió 429 modelos, 13 con sufijo `:free`. De los que declaran soporte de
+`response_format` (compatible con `jsonMode`), se filtró por tamaño/linaje razonable para tareas de
+agente: `dots-studio/dots-3-note-preview`, `google/gemma-4-26b-a4b-it`, `google/gemma-4-31b-it`,
+`liquid/lfm-2.5-2.6b`, `liquid/lfm-3-1.7b`, `nvidia/nemotron-3.5-super-vl`, `recursive/flint-v1.0`,
+`xingchen-agi/xing4.0-29b-a4b`.
+
+Se probó con el código real del motor (`ModelRouter` + `createStructuredInvoker` de
+`model-providers.ts`, mismo perfil `openrouter-free` tal cual queda en `config/models.active.json`,
+no un script aparte que simule el adaptador):
+
+1. **`google/gemma-4-31b-it:free`** → `429 Provider returned error` ("temporarily rate-limited
+   upstream", proveedor subyacente Google AI Studio, pool compartido gratis saturado en el
+   momento). No es un problema de la llave ni del código — el mensaje de OpenRouter sugiere
+   reintentar más tarde o fijar una llave propia del proveedor (BYOK) para no compartir el límite.
+2. **`nvidia/nemotron-3.5-super-vl:free`** → 200 real, 7.5 s, salida JSON válida contra un esquema
+   Zod de prueba (`resumen`, `pasos[]`), 152 tokens de entrada / 1040 de salida, costo real: 0.
+
+`OPENROUTER_MODEL` queda en `nvidia/nemotron-3.5-super-vl:free`. Groq sigue sin cuenta
+(`signup_blocked` persiste); ese perfil queda definido pero no probable hasta que el signup se
+destrabe.
+
+### Tarea real de `workforce` (`people.capacity`) con `openrouter-free`
+
+Fecha: 2026-11-10. Prueba con una regla temporal (`execute`+`workforce`+`people.capacity` →
+`openrouter-free`, no commiteada en `config/models.active.json`) y el motor real
+(`createOfficeIntelligence().execute()`, instrucciones y knowledge reales de `agents/workforce/`,
+sin mock de ningún tipo): objetivo "software-lead reporta que devops y data-engineer están
+saturados esta semana; PM pregunta si hay margen para una tarea nueva de 6h antes del viernes",
+sin ningún dato real de disponibilidad en el contexto — a propósito, para ver si el modelo
+inventa cifras o pide apoyo, que es justo lo que prohíben las instrucciones del agente ("no
+inventa empleados, disponibilidad ni evaluaciones").
+
+Resultado: `{"type": "support", "capability": "people.capacity", "question": "..."}` — pidió
+explícitamente horas disponibles, horas ya asignadas y ausencias previstas de ambos roles, sin
+inventar ninguna cifra. Pasó `WorkerReply.parse()` sin ajuste. 20.2 s, 4,943 tokens de entrada /
+1,161 de salida, costo real: 0.
+
+Con esto, `openrouter-free` queda validado con una tarea real (no solo un smoke test genérico):
+produce el contrato JSON exacto que exige el motor y respeta la instrucción de no inventar datos
+bajo presión de un objetivo concreto.
+
+### Dos pruebas reales más (coordinate y review) y asignación permanente
+
+Fecha: 2026-11-10. Dos pruebas adicionales, mismo método (overrides temporales no commiteados,
+motor real sin mock):
+
+1. **`cto.coordinate`** (reemplazando `analysis`, muerto por `DEEPSEEK_API_KEY`): objetivo real
+   ("¿migrar PostgreSQL local a una instancia dedicada antes de fin de mes?"), sin presupuesto ni
+   especificaciones en el contexto. Resultado: `{"type": "ask_user", ...}` pidiendo uso de RAM,
+   specs actuales, presupuesto y quién aprueba — la decisión prudente, no una inventada. 21.4 s,
+   8,951/2,985 tokens. Esto importa porque `coordinate()` usa el mismo esquema de unión
+   discriminada (`command`/`dispatch`/`review`/`ask_user`/`delegate`) para **cualquier** agente que
+   coordine, no solo `cto` — una sola prueba cubre la forma que usan los nueve jefes de área.
+2. **`review.review`** (capacidad `people.capacity`, independiente de `claude-review` que ya
+   funciona): se le dio una entrega que AFIRMABA haber encontrado margen, respaldada solo por una
+   evidencia irrelevante ("el equipo se ve motivado"). Resultado: `accepted: false`, con la
+   explicación exacta de por qué esa evidencia no respalda el criterio. El revisor gratis no
+   aprobó una afirmación sin sustento real.
+
+**Decisión:** se repuntaron los perfiles `routine`, `analysis` y `review` de
+`config/models.active.json` de DeepSeek/OpenAI (muertos) a `openrouter-free`
+(`OPENROUTER_API_KEY`/`OPENROUTER_MODEL`, `jsonMode`), conservando sus propios `maxOutputTokens`/
+`timeoutMs` por tier. Se quitó `thinkingMode`/`reasoningEffort` de esos tres: eran ajustes
+específicos de DeepSeek/OpenAI sin equivalente documentado en OpenRouter, no un valor que tuviera
+sentido adivinar para un proveedor distinto. Como ninguno de los tres sirve de revisor
+*independiente* de otro autor en este mismo proveedor (el único revisor real de otro autor que
+usaba `review` es el agente `review`, que ya corre en `claude-review`, Anthropic, sin tocar), no hay
+conflicto con la independencia autor/revisor que exige la arquitectura.
+
+**Deliberadamente sin tocar, por falta de prueba específica:**
+- **`deepseek-code`** (implementación de software — `software.implement`/`.backend`/`.frontend`):
+  ninguna de las pruebas de hoy ejecutó una tarea de código; generar JSON de negocio y generar
+  código son habilidades distintas. Sigue en DeepSeek, roto, hasta probarlo aparte.
+- **`complex`** (revisión de inversión y presupuesto, `finance.investment-research`/
+  `finance.budget`): decisiones de dinero, mayor riesgo que lo probado hoy. Sigue en OpenAI, roto,
+  hasta una prueba financiera específica.
+
+`GROQ_MODEL` quedó en `.env` con el valor explícito `pending-groq-signup` (no un modelo real) solo
+para que el router construya sin tumbar el arranque del servidor — `groq-free` sigue sin cuenta y
+sin usar en ningún agente; seleccionarlo fallaría de inmediato contra la API real de Groq, nunca en
+silencio.
+
+Efecto práctico: con esto, los nueve jefes de área (`cto`, `cfo`, `cmo`, `research-lead`,
+`quality-lead`, `ciso`, `software-lead`, `infrastructure-lead`, `data-lead` vía `analysis`; `coo`,
+`pm`, `hr` vía `review`; `cm` vía `routine`) y los especialistas de contenido/investigación/
+marketing que dependían de DeepSeek/OpenAI vuelven a tener un modelo real que responde, sin costo,
+mientras se resuelven las llaves de pago.
+
+### `deepseek-code` (`software.implement`) probado y descartado por ahora — no se asigna
+
+Fecha: 2026-11-10. Misma metodología (override temporal no commiteado, motor real sin mock) con
+`development`/`software.implement`: implementar `clampPercentage(value: number): number`
+(recortar a [0,100], redondear a 2 decimales, NaN/no-numérico → 0), con criterio explícito de que
+el código debe verificarse realmente en `code.sandbox`, no solo describirse.
+
+Docker no estaba corriendo en esta Mac — se levantó para la prueba (`node:22-slim` ya estaba
+descargado de un uso anterior); `runSandboxed()` confirmado funcionando en aislamiento
+(`console.log(1+1)` → `"2"`) antes de culpar al modelo.
+
+Tres intentos, con el límite de salida ya subido a 8,000 (con 4,000 se cortó a medias, mismo patrón
+que ya documentó este archivo con otros modelos el 2026-11-01):
+
+1. JSON inválido: `{"tool_call": ...}` en vez de `{"reply": {...}}` — `ZodError`.
+2. JSON inválido distinto: `evidence` puesto directo bajo `reply` en vez de
+   `reply.submission.evidence` — `ZodError`.
+3. JSON válido, pero `type: "support"` pidiendo que el motor ejecute el sandbox — con el código
+   completo y bien escrito (incluidos los casos de NaN/Infinity/null) en el texto de la pregunta,
+   pero sin haberlo verificado él mismo. La herramienta `code.sandbox` nunca llegó a invocarse
+   realmente en ninguno de los tres intentos (sin mensaje de "herramientas no disponibles" en el
+   log, así que no fue un error — el modelo simplemente no completó la llamada de herramienta
+   dentro de la ronda de `gatherAllowedTools`).
+
+Dos lecturas honestas de este resultado, ninguna descalificante por sí sola: el modelo *sabe*
+escribir el código correcto (se ve en el intento 3) y *respeta* la regla de no afirmar una
+verificación que no hizo (igual que en las pruebas de `workforce` y `review`) — pero la mecánica de
+tool-calling de este modelo/proveedor vía `bindTools` no está completando la ronda de herramientas
+de forma confiable para esta tarea, con 0 de 3 verificaciones reales logradas. Eso es justo lo que
+`c3` pedía comprobar.
+
+**Decisión: `deepseek-code` NO se reasigna.** Sigue en DeepSeek (roto, `DEEPSEEK_API_KEY` inválida)
+hasta que haya una llave real o un modelo gratis que demuestre completar `code.sandbox` de forma
+confiable — no alcanza con que escriba código razonable si nunca puede probarlo él mismo, ya que el
+contrato del motor exige evidencia verificada, no solo descrita.
+
+### `complex` (revisión financiera) probado y asignado — único éxito limpio de la ronda
+
+Fecha: 2026-11-10. Última pieza rota: `complex`, usado solo por `review`+`finance.investment-research`
+y `review`+`finance.budget` (dinero, el de más riesgo de los cinco). Prueba con `finance-review`
+(revisor independiente, departamento finanzas) sobre una entrega que afirmaba con certeza que el
+presupuesto de marketing podía subir 30% en Q4 sin afectar caja, respaldada solo por "el equipo
+comercial se ve optimista" — sin una sola cifra real de ingresos, gastos fijos o caja disponible.
+
+Resultado al primer intento, sin ningún error de formato: rechazó los dos criterios
+(`accepted: false`), señalando con precisión que una percepción verbal del equipo comercial no es
+un dato contable ni de tesorería, y que la entrega concluyó con certeza en vez de declarar la
+limitación por falta de cifras reales — exactamente la falla que la prueba buscaba detectar. 16.1 s,
+4,483/1,243 tokens, costo 0.
+
+A diferencia de `deepseek-code`, esta prueba no involucra ninguna herramienta real de por medio
+(sin ronda de `bindTools`) y el esquema de salida (`ReviewReply`, un arreglo plano de evaluaciones)
+es más simple que el de `WorkerReply` — probablemente la razón de que saliera limpio al primer
+intento, no una garantía de que toda tarea financiera vaya a comportarse igual.
+
+**Decisión: `complex` se repunta a `openrouter-free`** en `config/models.active.json`, mismo molde
+que `routine`/`analysis`/`review` (se quita `reasoningEffort`, específico de OpenAI). Con esto, las
+cinco piezas rotas de la política quedan resueltas: cuatro reasignadas (`routine`, `analysis`,
+`review`, `complex`) y una (`deepseek-code`) deliberadamente sin tocar hasta que un modelo gratis
+demuestre completar la verificación de código que su contrato exige.
+

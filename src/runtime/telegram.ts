@@ -46,7 +46,8 @@ export async function callTelegram(botToken: string, method: string, body: Recor
 
 // state.order llega tipado como unknown desde OfficeRuntime.shape() (mismo patrón de cast local
 // que ya usa office-runtime.ts, en vez de acoplar este puente al tipo exacto de WorkOrder).
-type OrderShape = { status: string; tasks: { status: string; submission?: { summary: string } }[]; pauseReason?: string };
+type Evidence = { kind: string; reference: string };
+type OrderShape = { status: string; tasks: { status: string; submission?: { summary: string; evidence?: Evidence[] } }[]; pauseReason?: string };
 export function summarizeOrder(detail: { order: unknown; pendingQuestion: string | null }): string {
   if (detail.pendingQuestion) return `❓ ${detail.pendingQuestion}`;
   const order = detail.order as OrderShape;
@@ -58,11 +59,31 @@ export function summarizeOrder(detail: { order: unknown; pendingQuestion: string
   return '⏳ Sigo trabajando — mándame otro mensaje en un momento para ver el avance.';
 }
 
+// Exportado para que cualquier puente (WhatsApp hoy) pueda adjuntar lo que el expediente generó
+// de verdad: busca evidencia kind "artifact" con reference "office-file://<fileId>" en las tareas
+// completadas — nunca un id que el usuario mande a ciegas, solo lo que el propio motor registró.
+const OFFICE_FILE_REFERENCE = /^office-file:\/\/([0-9a-fA-F-]{36})$/;
+export function extractOfficeFileIds(detail: { order: unknown }): string[] {
+  const order = detail.order as OrderShape;
+  const ids: string[] = [];
+  for (const task of order.tasks) {
+    if (task.status !== 'completed') continue;
+    for (const evidence of task.submission?.evidence ?? []) {
+      if (evidence.kind !== 'artifact') continue;
+      const match = OFFICE_FILE_REFERENCE.exec(evidence.reference);
+      if (match) ids.push(match[1]!);
+    }
+  }
+  return ids;
+}
+
 // Preguntar "¿cómo vas?" nunca debe esperar a que el expediente avance: se contesta leyendo su
 // estado ya guardado (getAsService -> getState(), sin invoke(), sin IA) al instante, sin tocar el
 // motor. Heurística simple y barata a propósito — no vale la pena una llamada de IA solo para
 // clasificar esto, y añadiría la misma espera que se está evitando.
-const STATUS_CHECK_PATTERN = /\b(c[oó]mo (vas|va|est[aá]|estamos)|avance|progreso|status|estado|novedades?|qu[eé] (ha pasado|pas[oó])|ya (termin|acab|qued[oó])|terminaste|listo\??)\b/i;
+// Exportado: el puente de WhatsApp (whatsapp.ts) reusa exactamente este patrón, nunca una copia
+// propia — evita que los dos canales se desalineen en qué cuenta como "¿cómo vas?".
+export const STATUS_CHECK_PATTERN = /\b(c[oó]mo (vas|va|est[aá]|estamos)|avance|progreso|status|estado|novedades?|qu[eé] (ha pasado|pas[oó])|ya (termin|acab|qued[oó])|terminaste|listo\??)\b/i;
 
 // Un mensaje de un chat no autorizado se registra (para que el operador pueda ver el chat_id real
 // y sumarlo a TELEGRAM_ALLOWED_CHAT_IDS) pero nunca se responde — no confirma que el bot exista ni

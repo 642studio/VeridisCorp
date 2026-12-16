@@ -5,7 +5,8 @@ import { Pool, type PoolClient } from 'pg';
 import { Command } from '@langchain/langgraph';
 import { PostgresSaver } from '@langchain/langgraph-checkpoint-postgres';
 import { Cron } from 'croner';
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
+import { OutputParserException } from '@langchain/core/output_parsers';
 import { authorize } from '../governance/authorization.js';
 import { AccessScope, PermissionGrant, Principal, type Operation } from '../governance/contracts.js';
 import { scopeKey, tokenHash, transaction } from './database.js';
@@ -119,6 +120,7 @@ function nextRunOf(cronExpression: string, timezone: string): Date | null {
 // delivery-executor en runtime/service.ts).
 export const scheduler = { kind: 'service' as const, id: 'scheduler' };
 export const telegramBridge = { kind: 'service' as const, id: 'telegram-bridge' };
+export const whatsappBridge = { kind: 'service' as const, id: 'whatsapp-bridge' };
 
 // Reabre, bajo la misma sesión/autorización que runtime/, la ejecución real de office/ que
 // los comandos CLI office:run/resume/answer suspendieron (ver docs/runtime-pilot.md). A
@@ -342,13 +344,10 @@ export class OfficeRuntime {
  async getAsService(principal: Principal, scope: AccessScope, id: string) {
   return this.getWithAuth({ principal, scope }, id);
  }
- async advance(token: string, id: string) {
-  const { auth, threadId } = await transaction(this.pool, async (tx) => {
-   const auth = await this.auth(tx, token);
-   const threadId = await this.indexRow(tx, auth, id);
-   await this.permit(tx, auth, id, 'draft.create');
-   return { auth, threadId };
-  });
+ // Cuerpo real de "continuar" (un solo invoke(null, ...), acotado por maxTurns del workflow),
+ // ya resuelto el Auth y el threadId — lo reusan advance() (sesión humana, un paso) y
+ // continueScheduled() (disparo automático, en bucle — ver ese método para el porqué).
+ private async continueWithAuth(auth: Auth, id: string, threadId: string) {
   const config = { configurable: { thread_id: threadId }, recursionLimit: 300 };
   await this.graph().invoke(null, config);
   const snapshot = await this.graph().getState(config);
@@ -357,6 +356,32 @@ export class OfficeRuntime {
   this.scheduleDistill(auth, id, state.order);
   await this.audit(this.pool, auth, id, 'office.advanced', {});
   return { id, ...this.shape(state, snapshot) };
+ }
+ async advance(token: string, id: string) {
+  const { auth, threadId } = await transaction(this.pool, async (tx) => {
+   const auth = await this.auth(tx, token);
+   const threadId = await this.indexRow(tx, auth, id);
+   await this.permit(tx, auth, id, 'draft.create');
+   return { auth, threadId };
+  });
+  return this.continueWithAuth(auth, id, threadId);
+ }
+ // Llamado solo por el scheduler, en bucle, desde fireOnce (src/runtime/scheduler.ts): una sola
+ // invocación (startScheduled, o advance humano) está acotada por VERIDIS_OFFICE_MAX_TURNS (5 por
+ // defecto) y puede devolver el control con el expediente todavía 'active' sin haber terminado —
+ // no por una pregunta pendiente (eso sí requiere a un humano), sino solo porque se agotó el
+ // presupuesto de turnos de esa llamada. Un humano que ve eso en el panel simplemente hace clic en
+ // "Avanzar" otra vez; un disparo de cron no tiene a nadie mirando para hacer ese clic. fireOnce
+ // llama aquí repetido mientras siga 'active' y no esté interrumpido (sin pregunta), hasta que
+ // cierre o pause solo, o hasta su propio tope de repeticiones (no el de esta función).
+ async continueScheduled(scope: AccessScope, id: string) {
+  const auth: Auth = { principal: scheduler, scope };
+  const threadId = await transaction(this.pool, async (tx) => {
+   const threadId = await this.indexRow(tx, auth, id);
+   await this.permit(tx, auth, id, 'draft.create');
+   return threadId;
+  });
+  return this.continueWithAuth(auth, id, threadId);
  }
  // enabled=false no tiene próxima ejecución real (nadie la va a disparar hasta reactivarla) —
  // calcularla de todas formas confundiría a la UI, que ya tiene su propio botón "reactivar".
@@ -592,7 +617,26 @@ export class OfficeRuntime {
    }));
   }
   let usage: ModelUsage | null = null;
-  const reply = AssistantReply.parse(await this.intelligence.ask({ question: input.question, history: previous, memories, ...(connections ? { connections } : {}) }, (u) => { usage = u; }));
+  // Mismo reintento que workflow.ts (isMalformedModelOutput/withRetries): un modelo gratuito
+  // (OPENROUTER_MODEL=...:free) puede devolver JSON vacío, truncado o con forma inválida sin que
+  // haya nada mal con la pregunta; un segundo intento normalmente ya sale bien. Sin esto, ask()
+  // propagaba un OutputParserException/ZodError que http.ts solo sabe reportar como "La operación
+  // no está permitida en su estado actual" — un 409 que no tiene nada que ver con el estado real.
+  const askOnce = () => this.intelligence.ask!({ question: input.question, history: previous, memories, ...(connections ? { connections } : {}) }, (u) => { usage = u; });
+  const maxAttempts = 3;
+  let parsed: unknown;
+  for (let attempts = 1; ; attempts++) {
+   try {
+    usage = null;
+    parsed = await askOnce();
+    break;
+   } catch (error) {
+    const malformed = error instanceof OutputParserException || error instanceof ZodError;
+    if (attempts >= maxAttempts || !malformed) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 500 * attempts));
+   }
+  }
+  const reply = AssistantReply.parse(parsed);
   const counted = usage as ModelUsage | null;
   // Solo cuentan las memorias que el modelo dice haber usado y que de verdad se le dieron.
   const usedIds = [...new Set(reply.memoryIds)].filter((id) => memories.some((m) => m.id === id));

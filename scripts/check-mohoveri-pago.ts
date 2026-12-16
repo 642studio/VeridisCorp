@@ -1,0 +1,10 @@
+import { Pool } from "pg";
+import { configureCoreDb } from "../src/office/core-tools.js";
+import { financeGetClientSummaryTool, financeListInvoicesTool } from "../src/office/finance-tools.js";
+if (process.env.CORE_DATABASE_URL) configureCoreDb(new Pool({ connectionString: process.env.CORE_DATABASE_URL, max: 3, connectionTimeoutMillis: 5000 }));
+const cfg = { metadata: { veridisAgentId: "pm", veridisOrderId: "check-mohoveri-pago-20261202" } } as never;
+const s = await financeGetClientSummaryTool.invoke({ client: "3e7ed8bb-a33d-40e4-be86-a76f2d93c2a0" } as never, cfg);
+console.log("--- MOHOVERI finance summary ---\n" + String(s).slice(0, 2500));
+const inv = await financeListInvoicesTool.invoke({ client: "3e7ed8bb-a33d-40e4-be86-a76f2d93c2a0", limit: 5 } as never, cfg);
+console.log("--- MOHOVERI invoices ---\n" + String(inv).slice(0, 1000));
+console.log("CHECK DONE");

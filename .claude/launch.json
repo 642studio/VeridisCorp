@@ -4,21 +4,50 @@
     {
       "name": "veridis-web",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "web", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "web",
+        "run",
+        "dev"
+      ],
       "port": 5173
     },
     {
       "name": "veridis-api-local-tmp",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["/Users/642studio/.veridis-local/run-api.sh"],
+      "runtimeArgs": [
+        "/Users/642studio/.veridis-local/run-api.sh"
+      ],
       "port": 3100,
       "autoPort": false
     },
     {
       "name": "veridis-web-local-tmp",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["/Users/642studio/.veridis-local/run-web.sh"],
+      "runtimeArgs": [
+        "/Users/642studio/.veridis-local/run-web.sh"
+      ],
       "port": 5180,
+      "autoPort": false
+    },
+    {
+      "name": "bachejoa-runner",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/642studio/bachejoa-runner && exec npx next start -p 3200"
+      ],
+      "port": 3200,
+      "autoPort": false
+    },
+    {
+      "name": "bachejoa-runner-dev",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/642studio/bachejoa-runner && exec npx next dev -p 3201"
+      ],
+      "port": 3201,
       "autoPort": false
     }
   ]

@@ -1,7 +1,7 @@
 {
   "id": "cmo",
   "name": "Veridis_DireccionMarketing",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "capabilities": [
     "marketing.strategy",
     "department.plan"
@@ -25,6 +25,11 @@
       "id": "mkt-ofertas",
       "title": "Diseño de ofertas",
       "path": "ofertas.md"
+    },
+    {
+      "id": "kb-presentaciones",
+      "title": "Presentaciones: estructura, diseño y control de calidad",
+      "path": "presentaciones.md"
     }
   ]
 }

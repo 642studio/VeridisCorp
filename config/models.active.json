@@ -4,14 +4,13 @@
   "profiles": {
     "routine": {
       "provider": "openai",
-      "baseURL": "https://api.deepseek.com",
-      "modelEnv": "DEEPSEEK_MODEL",
-      "apiKeyEnv": "DEEPSEEK_API_KEY",
-      "maxOutputTokens": 16000,
-      "timeoutMs": 90000,
+      "baseURL": "https://openrouter.ai/api/v1",
+      "modelEnv": "OPENROUTER_MODEL",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "maxOutputTokens": 24000,
+      "timeoutMs": 240000,
       "maxRetries": 0,
-      "structuredOutputMethod": "jsonMode",
-      "thinkingMode": "disabled"
+      "structuredOutputMethod": "jsonMode"
     },
     "deepseek-code": {
       "provider": "openai",
@@ -26,34 +25,33 @@
     },
     "analysis": {
       "provider": "openai",
-      "baseURL": "https://api.deepseek.com",
-      "modelEnv": "DEEPSEEK_REASONING_MODEL",
-      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "modelEnv": "OPENROUTER_MODEL",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
       "maxOutputTokens": 6000,
       "timeoutMs": 120000,
       "maxRetries": 0,
-      "structuredOutputMethod": "jsonMode",
-      "thinkingMode": "enabled"
+      "structuredOutputMethod": "jsonMode"
     },
     "review": {
       "provider": "openai",
-      "modelEnv": "OPENAI_MODEL",
-      "apiKeyEnv": "OPENAI_API_KEY",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "modelEnv": "OPENROUTER_MODEL",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
       "maxOutputTokens": 4000,
-      "timeoutMs": 30000,
+      "timeoutMs": 60000,
       "maxRetries": 0,
-      "structuredOutputMethod": "functionCalling",
-      "reasoningEffort": "none"
+      "structuredOutputMethod": "jsonMode"
     },
     "complex": {
       "provider": "openai",
-      "modelEnv": "OPENAI_COMPLEX_MODEL",
-      "apiKeyEnv": "OPENAI_API_KEY",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "modelEnv": "OPENROUTER_MODEL",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
       "maxOutputTokens": 6000,
       "timeoutMs": 120000,
       "maxRetries": 0,
-      "structuredOutputMethod": "functionCalling",
-      "reasoningEffort": "medium"
+      "structuredOutputMethod": "jsonMode"
     },
     "gemini-flash": {
       "provider": "google",
@@ -108,6 +106,26 @@
       "timeoutMs": 30000,
       "maxRetries": 0,
       "structuredOutputMethod": "jsonSchema"
+    },
+    "groq-free": {
+      "provider": "openai",
+      "baseURL": "https://api.groq.com/openai/v1",
+      "modelEnv": "GROQ_MODEL",
+      "apiKeyEnv": "GROQ_API_KEY",
+      "maxOutputTokens": 4000,
+      "timeoutMs": 60000,
+      "maxRetries": 0,
+      "structuredOutputMethod": "jsonMode"
+    },
+    "openrouter-free": {
+      "provider": "openai",
+      "baseURL": "https://openrouter.ai/api/v1",
+      "modelEnv": "OPENROUTER_MODEL",
+      "apiKeyEnv": "OPENROUTER_API_KEY",
+      "maxOutputTokens": 4000,
+      "timeoutMs": 60000,
+      "maxRetries": 0,
+      "structuredOutputMethod": "jsonMode"
     }
   },
   "stages": {
