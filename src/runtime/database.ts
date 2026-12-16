@@ -86,6 +86,28 @@ CREATE TABLE IF NOT EXISTS veridis_runtime_v1.scheduled_tasks (
 );
 CREATE INDEX IF NOT EXISTS runtime_scheduled_tasks_scope ON veridis_runtime_v1.scheduled_tasks(scope_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS runtime_scheduled_tasks_enabled ON veridis_runtime_v1.scheduled_tasks(enabled) WHERE enabled;
+-- Bandeja de salida de WhatsApp con aprobación humana previa (src/runtime/whatsapp-outbox.ts):
+-- una fila es el texto EXACTO que un humano aprobó para un destinatario, atado por
+-- content_hash; el puente en el servicio la despacha por su socket ya conectado y deja el
+-- resultado aquí. idempotency_key evita duplicar el mismo envio si quien encola reintenta.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_outbox (
+ id uuid PRIMARY KEY, scope_key text NOT NULL, scope jsonb NOT NULL,
+ recipient_jid text NOT NULL, recipient_label text NOT NULL,
+ messages jsonb NOT NULL, content_hash text NOT NULL,
+ status text NOT NULL CHECK (status IN ('approved','sending','sent','failed','expired')),
+ requested_by jsonb NOT NULL, approved_by jsonb NOT NULL,
+ approval_source text NOT NULL, approval_note text NULL,
+ approved_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
+ idempotency_key text NOT NULL UNIQUE,
+ attempts integer NOT NULL DEFAULT 0,
+ provider_message_ids jsonb NOT NULL DEFAULT '[]',
+ last_error text NULL,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ sent_at timestamptz NULL
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_pending ON veridis_runtime_v1.whatsapp_outbox(status, created_at) WHERE status = 'approved';
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_scope ON veridis_runtime_v1.whatsapp_outbox(scope_key, created_at DESC);
 -- Archivos reales que produce una tarea de office/ (hoy solo pdf.generate). Los bytes viven en
 -- Postgres (bytea), igual que artifacts.content hoy vive como texto — una sola fuente de verdad,
 -- sin directorio aparte que aprovisionar ni respaldar. input_hash hace la herramienta idempotente

@@ -28,6 +28,7 @@ import { createEmbedder, embeddingProfileFromEnv } from './embeddings.js';
 import { exportAllValidatedToVault, vaultPathFromEnv } from './memory-export.js';
 import { startTelegramBridge, telegramConfigFromEnv, callTelegram, summarizeOrder, type TelegramConfig } from './telegram.js';
 import { startWhatsAppBridge, whatsappConfigFromEnv, type WhatsAppConfig } from './whatsapp.js';
+import { enqueueApprovedWhatsAppSend, getWhatsAppOutboxRecord, type WhatsAppOutboxRecord } from './whatsapp-outbox.js';
 import type { FireNotification } from './scheduler.js';
 
 // Un solo cliente OAuth2, un solo listener de autorización, un solo refresh token guardado
@@ -241,6 +242,46 @@ function combineNotifiers(fns: Array<((n: FireNotification) => void) | undefined
  return (n) => { for (const fn of active) fn(n); };
 }
 
+// Envío proactivo de WhatsApp con aprobación humana previa (ver whatsapp-outbox.ts y
+// docs/whatsapp-envio-gobernado.md). Es un comando administrativo local, como provision:
+// nunca se expone por HTTP ni lo invocan agentes. Quien lo corre ya obtuvo la aprobación del
+// texto exacto fuera de Corp (hoy: Adrian aprobando en su chat con Muse) y la declara en el
+// archivo de entrada; el puente en el servicio despacha la fila encolada por su socket ya
+// conectado, sin pausar el servicio ni abrir una segunda sesión.
+async function whatsappSendApproved(pool: Pool, file: string) {
+ try {
+  const input = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+  const queued = await enqueueApprovedWhatsAppSend(pool, companyMemoryScope(), input);
+  process.stderr.write(`Envío gobernado encolado: ${queued.id} a ${queued.recipientLabel} (${queued.recipientMasked})${queued.duplicate ? ' (duplicado, ya existía)' : ''}\n`);
+  const deadline = Date.now() + 90000;
+  let record: WhatsAppOutboxRecord = queued;
+  while (record.status === 'approved' || record.status === 'sending') {
+   if (Date.now() > deadline) break;
+   await new Promise((resolve) => setTimeout(resolve, 2000));
+   record = (await getWhatsAppOutboxRecord(pool, queued.id)) ?? record;
+  }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+  if (record.status !== 'sent') process.exitCode = 1;
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`No se encoló el envío de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
+async function whatsappOutboxStatus(pool: Pool, id: string) {
+ try {
+  const record = await getWhatsAppOutboxRecord(pool, id);
+  if (!record) { process.stderr.write('Envío no encontrado.\n'); process.exitCode = 1; return; }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+ } catch (error) {
+  process.stderr.write(`No se pudo leer el envío: ${error instanceof Error ? error.message : 'error desconocido'}\n`);
+  process.exitCode = 1;
+ }
+}
+
 async function main() {
  const [command, configFile, tokenFile] = process.argv.slice(2);
  if (!process.env.DATABASE_URL) throw new Error('Falta DATABASE_URL');
@@ -348,6 +389,14 @@ async function main() {
  }
  try {
   if (command === 'migrate') { await migrate(pool); await new PostgresSaver(pool).setup(); return; }
+  if (command === 'whatsapp-send-approved') {
+   if (!configFile) throw new Error('Uso: whatsapp-send-approved archivo.json');
+   await whatsappSendApproved(pool, configFile); return;
+  }
+  if (command === 'whatsapp-outbox-status') {
+   if (!configFile) throw new Error('Uso: whatsapp-outbox-status <id>');
+   await whatsappOutboxStatus(pool, configFile); return;
+  }
   if (command === 'gmail-authorize') { await gmailAuthorize(pool); return; }
   if (command === 'meta-authorize') { await metaAuthorize(pool); return; }
   if (command === 'export-memory') {
@@ -375,7 +424,7 @@ async function main() {
    process.stderr.write(`\nSi no se puede escanear, el secreto manual es: ${secret}\nRespaldo guardado en el archivo privado indicado.\n`);
    return;
   }
-  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory');
+  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory | whatsapp-send-approved archivo.json | whatsapp-outbox-status <id>');
   const config = z.object({ principal: Principal, scope: AccessScope, expiresAt: z.iso.datetime({ offset: true }),
    permissions: z.array(z.object({ principal: Principal, operations: z.array(Operation).min(1), resourceType: z.string(), resourceIds: z.array(z.string()).min(1) }).strict()),
   }).strict().parse(JSON.parse(readFileSync(configFile, 'utf8')));
