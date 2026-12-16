@@ -1,0 +1,10 @@
+import { Pool } from "pg";
+import { configureCoreDb } from "../src/office/core-tools.js";
+import { financeGetClientSummaryTool, financeListInvoicesTool } from "../src/office/finance-tools.js";
+if (process.env.CORE_DATABASE_URL) configureCoreDb(new Pool({ connectionString: process.env.CORE_DATABASE_URL, max: 3, connectionTimeoutMillis: 5000 }));
+const ID = "ae0a944d-ec5e-495b-9ff4-2decbc9e4b16";
+console.log("--- RIVI finance summary ---");
+console.log(await financeGetClientSummaryTool.invoke({ client: ID } as never, {} as never));
+console.log("--- RIVI invoices ---");
+console.log(await financeListInvoicesTool.invoke({ client: ID } as never, {} as never));
+console.log("CHECK DONE");

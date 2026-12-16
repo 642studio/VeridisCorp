@@ -1,0 +1,16 @@
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { configureCoreDb } from "../src/office/core-tools.js";
+import { projectsGetTaskTool, projectsUpdateTaskTool } from "../src/office/core-api-tools.js";
+if (process.env.CORE_DATABASE_URL) configureCoreDb(new Pool({ connectionString: process.env.CORE_DATABASE_URL }));
+const ORDER_ID = randomUUID();
+const CLIENT_ID = "67921b8d-4d77-4b38-b947-f8bdd1c279ed";
+const TASK_ID = "0ce2c4f4-a59d-4d6a-b4cb-4331d24ea096";
+const cfg = { metadata: { veridisAgentId: "pm", veridisOrderId: ORDER_ID } } as never;
+const g = await projectsGetTaskTool.invoke({ clientId: CLIENT_ID, taskId: TASK_ID } as never, cfg);
+const gp = JSON.parse(String(g));
+const ver = gp.task?.updated_at ?? gp.updated_at;
+console.log("GET updated_at=" + ver + " status=" + (gp.task?.status ?? "?"));
+const out = await projectsUpdateTaskTool.invoke({ clientId: CLIENT_ID, taskId: TASK_ID, expectedUpdatedAt: ver, reason: "Adrian aprobó el 4 dic 2026 a Jesús Rojas como responsable interino de copys y calendario de Mohoveri Mes 01, solo para desbloquear esta semana, no como sustituto permanente de Carlos Maldonado.", changes: { description: "RESUELTO 4 dic 2026 por Adrian: Jesús Rojas (PM, jesus@642studio.com) como responsable interino, solo para desbloquear esta semana, no como sustituto permanente de Carlos Maldonado (ya no está en 642). Desbloquea: Post 1 (vencía 4 dic, aún no hecho, falta foto del álbum compartido), guía mensual para Paulina (vence 5 dic) e historias H01-H04 (6 dic). Edición: Clara Camacho. Coordinación: Fernando Villa. PM: Jesús Rojas. Revisor: Adrian Yepiz." } } as never, cfg);
+console.log("UPDATE -> " + String(out).slice(0, 900));
+console.log("DONE");
