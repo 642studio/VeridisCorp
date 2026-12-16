@@ -45,6 +45,20 @@ export function whatsappConfigFromEnv(scope: AccessScope, env: NodeJS.ProcessEnv
 
 const isGroupJid = (jid: string): boolean => jid.endsWith('@g.us');
 
+// Bug real visto en vivo: tras una reconexión (código 408/515, pasa seguido), WhatsApp puede
+// reentregar mensajes recientes como type !== 'notify' (p.ej. "append") — descartarlos todos sin
+// mirar nada más pierde un mensaje real sin dejar rastro ni para el operador ni para quien lo
+// mandó. Pero un lote no-'notify' también es como llega el historial completo al vincular un
+// número nuevo (meses de chats) — procesar eso como "mensajes nuevos que contestar" sería un
+// desastre. La salida: seguir ignorando un lote no-'notify', pero solo de verdad en silencio
+// cuando el mensaje ya es viejo; uno de los últimos minutos sí se procesa y se deja rastro en el
+// log, porque es examente el caso de "se perdió durante la reconexión".
+const RECOVERABLE_WINDOW_MS = 2 * 60 * 1000;
+function toMillis(ts: number | { toNumber(): number } | null | undefined): number {
+  if (ts == null) return 0;
+  return (typeof ts === 'number' ? ts : ts.toNumber()) * 1000;
+}
+
 // Baileys expone el jid propio con el sufijo de dispositivo (":12") que nunca aparece en
 // mentionedJid ni en los jids que el operador copia del log — sin normalizar, la comparación
 // nunca empata y el bot jamás se ve a sí mismo mencionado.
@@ -224,9 +238,13 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
     });
 
     sock.ev.on('messages.upsert', ({ messages, type }) => {
-      if (type !== 'notify') return;
       for (const msg of messages) {
         if (msg.key.fromMe || !msg.key.remoteJid) continue;
+        if (type !== 'notify') {
+          const ageMs = Date.now() - toMillis(msg.messageTimestamp);
+          if (ageMs > RECOVERABLE_WINDOW_MS) continue; // historial viejo (p.ej. vinculación nueva), se ignora en silencio
+          process.stderr.write(`WhatsApp: mensaje recuperado de un lote no-notify (type=${type}), posible pérdida por reconexión\n`);
+        }
         const remoteJid = msg.key.remoteJid;
         const text = extractText(msg);
         if (!text) continue;
