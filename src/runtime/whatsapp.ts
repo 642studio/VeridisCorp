@@ -7,6 +7,9 @@ import { whatsappBridge, type OfficeRuntime } from './office-runtime.js';
 import { summarizeOrder, extractOfficeFileIds, STATUS_CHECK_PATTERN } from './telegram.js';
 import { getOfficeFileForDelivery } from '../office/intelligence.js';
 import { maskJid, processWhatsAppOutboxOnce } from './whatsapp-outbox.js';
+import {
+  observeWhatsAppContact, observeWhatsAppGroup, syncWhatsAppInboundAllowed,
+} from './whatsapp-contacts.js';
 
 // Puente de WhatsApp para el chat ASISTENTE, mismo criterio que el de Telegram (telegram.ts):
 // reusa summarizeOrder/STATUS_CHECK_PATTERN y el mismo OfficeRuntime que la API HTTP, nunca una
@@ -163,6 +166,40 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
       drainingOutbox = false;
     }
   };
+  // Directorio vivo: al conectar se refrescan todos los grupos donde participa el número del
+  // estudio (equipo, boletines de medios y demás) con su nombre real y participantes, y se
+  // refleja quién puede hablar por DM. Solo observa: nunca pisa nombre/tipo/temas confirmados.
+  const refreshDirectory = async (): Promise<void> => {
+    if (!sock || !connected) return;
+    try {
+      await syncWhatsAppInboundAllowed(pool, config.scope, config.allowedJids);
+      const groups = await sock.groupFetchAllParticipating();
+      let groupCount = 0;
+      for (const metadata of Object.values(groups)) {
+        groupCount += 1;
+        const isTeamGroup = metadata.id === config.teamGroupJid;
+        await observeWhatsAppGroup(pool, config.scope, {
+          jid: metadata.id,
+          subject: metadata.subject ?? null,
+          description: metadata.desc ?? null,
+          participantCount: metadata.participants?.length ?? metadata.size ?? 0,
+          announceOnly: Boolean(metadata.announce),
+        });
+        for (const participant of isTeamGroup ? (metadata.participants ?? []) : []) {
+          const raw = (participant as { lid?: string }).lid ?? participant.id;
+          const jid = raw.includes('@') ? raw : `${raw}@lid`;
+          await observeWhatsAppContact(pool, config.scope, {
+            jid,
+            inTeamGroup: isTeamGroup,
+            isGroupAdmin: Boolean(participant.admin),
+          });
+        }
+      }
+      process.stderr.write(`WhatsApp: directorio refrescado (${groupCount} grupos)\n`);
+    } catch (error) {
+      process.stderr.write(`WhatsApp: fallo refrescando el directorio: ${error instanceof Error ? error.message : error}\n`);
+    }
+  };
   const outboxTimer = setInterval(() => { void drainOutbox(); }, 5000);
   outboxTimer.unref();
 
@@ -278,6 +315,7 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
         myJids = new Set([sock?.user?.id, sock?.user?.lid].filter((v): v is string => Boolean(v)).map(normalizeJid));
         process.stderr.write('WhatsApp: conectado.\n');
         void drainOutbox();
+        void refreshDirectory();
       }
     });
 
@@ -312,6 +350,11 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
           process.stderr.write(`WhatsApp: mensaje de remitente no autorizado ${remoteJid}, ignorado\n`);
           continue;
         }
+        void observeWhatsAppContact(pool, config.scope, {
+          jid: isGroupJid(remoteJid) ? (msg.key.participant ?? remoteJid) : remoteJid,
+          pushName: (msg as { pushName?: string }).pushName ?? null,
+          inTeamGroup: isGroupJid(remoteJid),
+        });
         handleIncoming(remoteJid, text);
       }
     });

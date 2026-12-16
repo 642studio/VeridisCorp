@@ -59,3 +59,23 @@ Ejemplo de `envio.json` (el JID real nunca va en el repo):
 El JID puede ser `@s.whatsapp.net`, `@lid` o `@g.us` (grupo). Para clientes, resolver el
 número desde la fuente real (Core/HighLevel/contacto confirmado) antes de encolar; nunca
 adivinar un número.
+
+## Directorio de personas y grupos
+
+`whatsapp_contacts` y `whatsapp_groups` (ver `src/runtime/whatsapp-contacts.ts`) identifican
+cada JID con nombre, tipo, rol y temas. El puente refresca los grupos donde participa el
+número del estudio al conectar — equipo interno, boletines para medios de comunicación y
+demás — y captura el nombre de perfil de quien escribe, sin pisar lo confirmado por un
+humano. Los JID completos viven solo en la base; CLI y logs van enmascarados.
+
+```bash
+npx tsx src/runtime/cli.ts whatsapp-contacts [tema]
+npx tsx src/runtime/cli.ts whatsapp-groups [tema|bulletin|team]
+npx tsx src/runtime/cli.ts whatsapp-contact-set archivo.json
+npx tsx src/runtime/cli.ts whatsapp-group-set archivo.json
+npx tsx src/runtime/cli.ts whatsapp-send-to "Clara Camacho" envio.json
+npx tsx src/runtime/cli.ts whatsapp-send-to "Nombre del grupo" envio.json
+```
+
+Para grupos, `envio.json` lleva `"targetType": "group"`. La aprobación sigue siendo por
+texto exacto y destinatario, igual que a una persona.

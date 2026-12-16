@@ -29,6 +29,10 @@ import { exportAllValidatedToVault, vaultPathFromEnv } from './memory-export.js'
 import { startTelegramBridge, telegramConfigFromEnv, callTelegram, summarizeOrder, type TelegramConfig } from './telegram.js';
 import { startWhatsAppBridge, whatsappConfigFromEnv, type WhatsAppConfig } from './whatsapp.js';
 import { enqueueApprovedWhatsAppSend, getWhatsAppOutboxRecord, type WhatsAppOutboxRecord } from './whatsapp-outbox.js';
+import {
+ listWhatsAppContacts, listWhatsAppGroups, resolveWhatsAppGroup, resolveWhatsAppRecipient,
+ upsertWhatsAppContactProfile, upsertWhatsAppGroupProfile,
+} from './whatsapp-contacts.js';
 import type { FireNotification } from './scheduler.js';
 
 // Un solo cliente OAuth2, un solo listener de autorización, un solo refresh token guardado
@@ -282,6 +286,66 @@ async function whatsappOutboxStatus(pool: Pool, id: string) {
  }
 }
 
+// Directorio de WhatsApp (personas y grupos por tema, ver whatsapp-contacts.ts). Comandos
+// administrativos locales: listar va enmascarado, y enviar por nombre resuelve el JID dentro
+// del servidor para que los numeros nunca pasen por el chat.
+async function whatsappDirectory(pool: Pool, command: string, arg?: string) {
+ try {
+  const scope = companyMemoryScope();
+  if (command === 'whatsapp-contacts') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppContacts(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-groups') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppGroups(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
+   if (!arg) throw new Error(`Uso: ${command} archivo.json`);
+   const input = JSON.parse(readFileSync(arg, 'utf8')) as unknown;
+   const saved = command === 'whatsapp-contact-set'
+    ? await upsertWhatsAppContactProfile(pool, scope, input)
+    : await upsertWhatsAppGroupProfile(pool, scope, input);
+   process.stdout.write(`${JSON.stringify(saved)}\n`);
+  }
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`Directorio de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
+// Envio gobernado resolviendo destinatario por nombre del directorio (persona o grupo).
+// El archivo trae messages/requestedBy/approval/idempotencyKey y targetType opcional
+// ('contact' por defecto, 'group' para grupos como los de boletines).
+async function whatsappSendTo(pool: Pool, label: string, file: string) {
+ try {
+  const scope = companyMemoryScope();
+  const input = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const target = input.targetType === 'group'
+   ? await resolveWhatsAppGroup(pool, scope, label)
+   : await resolveWhatsAppRecipient(pool, scope, label);
+  const { targetType: _ignored, ...rest } = input;
+  const queued = await enqueueApprovedWhatsAppSend(pool, scope, {
+   ...rest, recipientJid: target.jid, recipientLabel: target.label,
+  });
+  process.stderr.write(`Envio gobernado encolado: ${queued.id} a ${queued.recipientLabel} (${queued.recipientMasked})\n`);
+  const deadline = Date.now() + 90000;
+  let record: WhatsAppOutboxRecord = queued;
+  while (record.status === 'approved' || record.status === 'sending') {
+   if (Date.now() > deadline) break;
+   await new Promise((resolve) => setTimeout(resolve, 2000));
+   record = (await getWhatsAppOutboxRecord(pool, queued.id)) ?? record;
+  }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+  if (record.status !== 'sent') process.exitCode = 1;
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`No se encolo el envio de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
 async function main() {
  const [command, configFile, tokenFile] = process.argv.slice(2);
  if (!process.env.DATABASE_URL) throw new Error('Falta DATABASE_URL');
@@ -397,6 +461,14 @@ async function main() {
    if (!configFile) throw new Error('Uso: whatsapp-outbox-status <id>');
    await whatsappOutboxStatus(pool, configFile); return;
   }
+  if (command === 'whatsapp-contacts' || command === 'whatsapp-groups'
+   || command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
+   await whatsappDirectory(pool, command, configFile); return;
+  }
+  if (command === 'whatsapp-send-to') {
+   if (!configFile || !tokenFile) throw new Error('Uso: whatsapp-send-to "Nombre o grupo" archivo.json');
+   await whatsappSendTo(pool, configFile, tokenFile); return;
+  }
   if (command === 'gmail-authorize') { await gmailAuthorize(pool); return; }
   if (command === 'meta-authorize') { await metaAuthorize(pool); return; }
   if (command === 'export-memory') {
@@ -424,7 +496,7 @@ async function main() {
    process.stderr.write(`\nSi no se puede escanear, el secreto manual es: ${secret}\nRespaldo guardado en el archivo privado indicado.\n`);
    return;
   }
-  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory | whatsapp-send-approved archivo.json | whatsapp-outbox-status <id>');
+  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory | whatsapp-send-approved archivo.json | whatsapp-outbox-status <id> | whatsapp-contacts [tema] | whatsapp-groups [tema] | whatsapp-contact-set archivo.json | whatsapp-group-set archivo.json | whatsapp-send-to "Nombre" archivo.json');
   const config = z.object({ principal: Principal, scope: AccessScope, expiresAt: z.iso.datetime({ offset: true }),
    permissions: z.array(z.object({ principal: Principal, operations: z.array(Operation).min(1), resourceType: z.string(), resourceIds: z.array(z.string()).min(1) }).strict()),
   }).strict().parse(JSON.parse(readFileSync(configFile, 'utf8')));
