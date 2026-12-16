@@ -1,0 +1,31 @@
+name: Contract check (VeridisCorp -> 642CORE)
+
+# Verifica en cada cambio de Corp que todo lo que los agentes asumen de Core
+# siga existiendo: la ruta API, las 7 acciones y las tablas/columnas SQL.
+# Estatico, sin credenciales ni red. Tambien corre cada lunes.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 642studio/642-Core-main
+          path: 642-Core-main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run contract:check:core
