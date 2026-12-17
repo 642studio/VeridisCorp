@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_outbox (
 );
 CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_pending ON veridis_runtime_v1.whatsapp_outbox(status, created_at) WHERE status = 'approved';
 CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_scope ON veridis_runtime_v1.whatsapp_outbox(scope_key, created_at DESC);
+ALTER TABLE veridis_runtime_v1.whatsapp_outbox ADD COLUMN IF NOT EXISTS send_after timestamptz NULL;
 -- Directorio de WhatsApp (src/runtime/whatsapp-contacts.ts): quien es cada JID, su tipo,
 -- rol y temas, para resolver destinatario por persona/tema sin numeros en el chat. El JID
 -- completo vive solo aqui; CLI y logs muestran la version enmascarada. push_name y

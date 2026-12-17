@@ -32,6 +32,9 @@ export const WhatsAppApprovedSendInput = z.object({
   }).strict(),
   idempotencyKey: z.string().trim().min(8).max(120),
   expiresAt: z.iso.datetime({ offset: true }).optional(),
+  // Envio programado: el puente no despacha antes de esta hora (ej. aprobar de madrugada
+  // y enviar a las 8:00). Debe caer dentro de la vigencia de la aprobacion.
+  sendAfter: z.iso.datetime({ offset: true }).optional(),
 }).strict();
 export type WhatsAppApprovedSendInput = z.infer<typeof WhatsAppApprovedSendInput>;
 
@@ -45,6 +48,7 @@ export interface WhatsAppOutboxRecord {
   providerMessageIds: string[];
   lastError: string | null;
   createdAt: string;
+  sendAfter: string | null;
   sentAt: string | null;
 }
 
@@ -60,7 +64,7 @@ export function whatsappContentHash(recipientJid: string, messages: string[]): s
 // Valida la vigencia de la aprobación y devuelve el vencimiento efectivo del envío. Una
 // aprobación vieja no autoriza un envío nuevo: máximo 24 h entre que el humano aprobó el texto
 // exacto y que el puente lo despacha.
-export function validateApprovedSend(input: WhatsAppApprovedSendInput, now: Date): { expiresAt: Date } {
+export function validateApprovedSend(input: WhatsAppApprovedSendInput, now: Date): { expiresAt: Date; sendAfter: Date | null } {
   const approvedAt = Date.parse(input.approval.approvedAt);
   if (approvedAt > now.getTime() + 5 * 60 * 1000) throw new Error('La aprobación está fechada en el futuro');
   if (now.getTime() - approvedAt > MAX_APPROVAL_AGE_MS) throw new Error('La aprobación venció (más de 24 h); se requiere una nueva');
@@ -69,7 +73,11 @@ export function validateApprovedSend(input: WhatsAppApprovedSendInput, now: Date
   if (expiresAt.getTime() > approvedAt + MAX_APPROVAL_AGE_MS) {
     throw new Error('El vencimiento no puede pasar de 24 h desde la aprobación');
   }
-  return { expiresAt };
+  const sendAfter = input.sendAfter ? new Date(input.sendAfter) : null;
+  if (sendAfter && sendAfter.getTime() >= expiresAt.getTime()) {
+    throw new Error('La hora programada debe caer antes del vencimiento de la aprobacion');
+  }
+  return { expiresAt, sendAfter };
 }
 
 type OutboxRow = {
@@ -77,7 +85,7 @@ type OutboxRow = {
   messages: unknown; content_hash: string; status: WhatsAppOutboxStatus;
   requested_by: unknown; approved_by: unknown; approval_source: string;
   provider_message_ids: unknown; last_error: string | null;
-  created_at: Date; sent_at: Date | null;
+  created_at: Date; send_after: Date | null; sent_at: Date | null;
 };
 
 function shape(row: OutboxRow): WhatsAppOutboxRecord {
@@ -89,6 +97,7 @@ function shape(row: OutboxRow): WhatsAppOutboxRecord {
     providerMessageIds: Array.isArray(row.provider_message_ids) ? row.provider_message_ids as string[] : [],
     lastError: row.last_error,
     createdAt: row.created_at.toISOString(),
+    sendAfter: row.send_after?.toISOString() ?? null,
     sentAt: row.sent_at?.toISOString() ?? null,
   };
 }
@@ -124,21 +133,21 @@ export async function enqueueApprovedWhatsAppSend(
 ): Promise<WhatsAppOutboxRecord & { duplicate: boolean }> {
   const scope = AccessScope.parse(scopeInput);
   const input = WhatsAppApprovedSendInput.parse(rawInput);
-  const { expiresAt } = validateApprovedSend(input, now);
+  const { expiresAt, sendAfter } = validateApprovedSend(input, now);
   await assertGrants(pool, scope, input.approval.approvedBy, now);
   const contentHash = whatsappContentHash(input.recipientJid, input.messages);
   const inserted = await pool.query<OutboxRow>(
     `INSERT INTO veridis_runtime_v1.whatsapp_outbox
        (id, scope_key, scope, recipient_jid, recipient_label, messages, content_hash, status,
-        requested_by, approved_by, approval_source, approval_note, approved_at, expires_at, idempotency_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12,$13,$14)
+        requested_by, approved_by, approval_source, approval_note, approved_at, expires_at, send_after, idempotency_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12,$13,$14,$15)
      ON CONFLICT (idempotency_key) DO NOTHING
      RETURNING *`,
     [
       randomUUID(), scopeKey(scope), scope, input.recipientJid, input.recipientLabel,
       JSON.stringify(input.messages), contentHash, input.requestedBy, input.approval.approvedBy,
       input.approval.source, input.approval.note ?? null, input.approval.approvedAt,
-      expiresAt.toISOString(), input.idempotencyKey,
+      expiresAt.toISOString(), sendAfter?.toISOString() ?? null, input.idempotencyKey,
     ],
   );
   if (inserted.rows[0]) {
@@ -187,7 +196,7 @@ export async function processWhatsAppOutboxOnce(
      SET status='sending', attempts=attempts+1, updated_at=clock_timestamp()
      WHERE id = (
        SELECT id FROM veridis_runtime_v1.whatsapp_outbox
-       WHERE status='approved' AND expires_at > $1
+       WHERE status='approved' AND expires_at > $1 AND (send_after IS NULL OR send_after <= $1)
        ORDER BY created_at
        FOR UPDATE SKIP LOCKED
        LIMIT 1

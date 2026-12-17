@@ -331,6 +331,10 @@ async function whatsappSendTo(pool: Pool, label: string, file: string) {
    ...rest, recipientJid: target.jid, recipientLabel: target.label,
   });
   process.stderr.write(`Envio gobernado encolado: ${queued.id} a ${queued.recipientLabel} (${queued.recipientMasked})\n`);
+  if (queued.sendAfter && Date.parse(queued.sendAfter) > Date.now()) {
+   process.stdout.write(`${JSON.stringify(queued)}\n`);
+   return;
+  }
   const deadline = Date.now() + 90000;
   let record: WhatsAppOutboxRecord = queued;
   while (record.status === 'approved' || record.status === 'sending') {
