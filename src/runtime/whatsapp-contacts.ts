@@ -321,3 +321,58 @@ export async function resolveWhatsAppGroup(
   if (!row.outbound_enabled) throw new Error(`El envío al grupo «${row.label ?? row.subject}» está deshabilitado en el directorio`);
   return { jid: row.jid, label: row.label ?? row.subject ?? maskJid(row.jid) };
 }
+
+// --- Miembros de grupo ---
+// Quien esta en cada grupo, para identificar a los contactos de cliente de los grupos
+// "Cliente x 642 Studio" sin meter cientos de desconocidos al directorio de personas:
+// la membresia vive aparte y solo se promueve a contacto confirmado quien se identifica.
+export async function observeWhatsAppGroupMember(
+  pool: Pool, scope: AccessScope,
+  member: { groupJid: string; contactJid: string; isAdmin?: boolean },
+): Promise<void> {
+  if (!/^[0-9-]{5,30}@g\.us$/.test(member.groupJid) || !JID_PATTERN.test(member.contactJid)) return;
+  await pool.query(
+    `INSERT INTO veridis_runtime_v1.whatsapp_group_members
+       (scope_key, scope, group_jid, contact_jid, is_admin, last_seen_at)
+     VALUES ($1,$2,$3,$4,$5,clock_timestamp())
+     ON CONFLICT (scope_key, group_jid, contact_jid) DO UPDATE SET
+       is_admin=EXCLUDED.is_admin, last_seen_at=clock_timestamp()`,
+    [scopeKey(scope), scope, member.groupJid, member.contactJid, member.isAdmin ?? false],
+  ).catch(() => undefined);
+}
+
+export interface WhatsAppGroupMember {
+  group: string;
+  groupKind: WhatsAppGroupKind;
+  label: string | null;
+  kind: WhatsAppContactKind | null;
+  jidMasked: string;
+  isAdmin: boolean;
+}
+
+export async function listWhatsAppGroupMembers(
+  pool: Pool, scope: AccessScope, groupKind?: string,
+): Promise<WhatsAppGroupMember[]> {
+  const result = await pool.query<{
+    subject: string | null; group_kind: WhatsAppGroupKind; label: string | null;
+    kind: WhatsAppContactKind | null; contact_jid: string; is_admin: boolean;
+  }>(
+    `SELECT g.subject, g.kind AS group_kind, c.label, c.kind, m.contact_jid, m.is_admin
+     FROM veridis_runtime_v1.whatsapp_group_members m
+     JOIN veridis_runtime_v1.whatsapp_groups g
+       ON g.scope_key=m.scope_key AND g.jid=m.group_jid
+     LEFT JOIN veridis_runtime_v1.whatsapp_contacts c
+       ON c.scope_key=m.scope_key AND c.jid=m.contact_jid
+     WHERE m.scope_key=$1 AND ($2::text IS NULL OR g.kind=$2)
+     ORDER BY g.subject, c.label NULLS LAST, m.contact_jid`,
+    [scopeKey(scope), groupKind ?? null],
+  );
+  return result.rows.map((r) => ({
+    group: r.subject ?? 'sin nombre',
+    groupKind: r.group_kind,
+    label: r.label,
+    kind: r.kind,
+    jidMasked: maskJid(r.contact_jid),
+    isAdmin: r.is_admin,
+  }));
+}

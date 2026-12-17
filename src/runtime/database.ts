@@ -146,6 +146,17 @@ CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_groups (
  PRIMARY KEY (scope_key, jid)
 );
 CREATE INDEX IF NOT EXISTS runtime_whatsapp_groups_kind ON veridis_runtime_v1.whatsapp_groups(scope_key, kind, subject);
+-- Membresia de grupos: quien esta en cada grupo, aparte del directorio de personas para no
+-- llenarlo de desconocidos. Sirve para identificar contactos de cliente en los grupos
+-- "Cliente x 642 Studio" cruzando con Core; solo se promueve a contacto quien se identifica.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_group_members (
+ scope_key text NOT NULL, scope jsonb NOT NULL,
+ group_jid text NOT NULL, contact_jid text NOT NULL,
+ is_admin boolean NOT NULL DEFAULT false,
+ last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY (scope_key, group_jid, contact_jid)
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_group_members_group ON veridis_runtime_v1.whatsapp_group_members(scope_key, group_jid);
 -- Archivos reales que produce una tarea de office/ (hoy solo pdf.generate). Los bytes viven en
 -- Postgres (bytea), igual que artifacts.content hoy vive como texto — una sola fuente de verdad,
 -- sin directorio aparte que aprovisionar ni respaldar. input_hash hace la herramienta idempotente

@@ -30,7 +30,8 @@ import { startTelegramBridge, telegramConfigFromEnv, callTelegram, summarizeOrde
 import { startWhatsAppBridge, whatsappConfigFromEnv, type WhatsAppConfig } from './whatsapp.js';
 import { enqueueApprovedWhatsAppSend, getWhatsAppOutboxRecord, type WhatsAppOutboxRecord } from './whatsapp-outbox.js';
 import {
- listWhatsAppContacts, listWhatsAppGroups, resolveWhatsAppGroup, resolveWhatsAppRecipient,
+ listWhatsAppContacts, listWhatsAppGroupMembers, listWhatsAppGroups, resolveWhatsAppGroup,
+ resolveWhatsAppRecipient,
  upsertWhatsAppContactProfile, upsertWhatsAppGroupProfile,
 } from './whatsapp-contacts.js';
 import type { FireNotification } from './scheduler.js';
@@ -294,6 +295,8 @@ async function whatsappDirectory(pool: Pool, command: string, arg?: string) {
   const scope = companyMemoryScope();
   if (command === 'whatsapp-contacts') {
    process.stdout.write(`${JSON.stringify(await listWhatsAppContacts(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-group-members') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppGroupMembers(pool, scope, arg), null, 1)}\n`);
   } else if (command === 'whatsapp-groups') {
    process.stdout.write(`${JSON.stringify(await listWhatsAppGroups(pool, scope, arg), null, 1)}\n`);
   } else if (command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
@@ -461,7 +464,7 @@ async function main() {
    if (!configFile) throw new Error('Uso: whatsapp-outbox-status <id>');
    await whatsappOutboxStatus(pool, configFile); return;
   }
-  if (command === 'whatsapp-contacts' || command === 'whatsapp-groups'
+  if (command === 'whatsapp-contacts' || command === 'whatsapp-groups' || command === 'whatsapp-group-members'
    || command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
    await whatsappDirectory(pool, command, configFile); return;
   }

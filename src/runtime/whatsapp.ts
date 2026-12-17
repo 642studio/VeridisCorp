@@ -8,7 +8,8 @@ import { summarizeOrder, extractOfficeFileIds, STATUS_CHECK_PATTERN } from './te
 import { getOfficeFileForDelivery } from '../office/intelligence.js';
 import { maskJid, processWhatsAppOutboxOnce } from './whatsapp-outbox.js';
 import {
-  observeWhatsAppContact, observeWhatsAppGroup, syncWhatsAppInboundAllowed,
+  observeWhatsAppContact, observeWhatsAppGroup, observeWhatsAppGroupMember,
+  syncWhatsAppInboundAllowed,
 } from './whatsapp-contacts.js';
 
 // Puente de WhatsApp para el chat ASISTENTE, mismo criterio que el de Telegram (telegram.ts):
@@ -185,14 +186,17 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
           participantCount: metadata.participants?.length ?? metadata.size ?? 0,
           announceOnly: Boolean(metadata.announce),
         });
-        for (const participant of isTeamGroup ? (metadata.participants ?? []) : []) {
+        for (const participant of metadata.participants ?? []) {
           const raw = (participant as { lid?: string }).lid ?? participant.id;
           const jid = raw.includes('@') ? raw : `${raw}@lid`;
-          await observeWhatsAppContact(pool, config.scope, {
-            jid,
-            inTeamGroup: isTeamGroup,
-            isGroupAdmin: Boolean(participant.admin),
+          await observeWhatsAppGroupMember(pool, config.scope, {
+            groupJid: metadata.id, contactJid: jid, isAdmin: Boolean(participant.admin),
           });
+          if (isTeamGroup) {
+            await observeWhatsAppContact(pool, config.scope, {
+              jid, inTeamGroup: true, isGroupAdmin: Boolean(participant.admin),
+            });
+          }
         }
       }
       process.stderr.write(`WhatsApp: directorio refrescado (${groupCount} grupos)\n`);
