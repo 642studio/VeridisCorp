@@ -44,15 +44,26 @@ Lección operativa: un jid de `@lid` autorizado en una cuenta de WhatsApp **no s
 válido** tras relinkear a una cuenta distinta — hay que volver a descubrirlo con el mismo método de
 siempre (mandar un mensaje real y buscarlo en el log/debug), aunque sea la misma persona física.
 
-## decision/whatsapp-reinicios-seguidos-pueden-enfriar-la-entrega
+## process/whatsapp-nunca-entregaba-en-vivo-causa-real
 
-Tras 6 reinicios del servicio en ~35 minutos (depurando env vars y el bug de lid), WhatsApp dejó de
-entregar cualquier evento al proceso — ni siquiera el ruido habitual de sesión Signal — aunque la
-cuenta seguía "activa" según el propio WhatsApp. Se decidió, en vez de seguir reiniciando a ciegas,
-dejar el servicio quieto 5-10 minutos antes de volver a probar: reconexiones repetidas en poco
-tiempo parecen activar algún enfriamiento/debounce de entrega del lado de WhatsApp (comportamiento
-conocido anti-abuso en WhatsApp Web/multi-dispositivo, no confirmado con documentación oficial).
-POR CONFIRMAR: si esto se repite de forma consistente o fue coincidencia de esta sesión.
+Durante dos días el puente de WhatsApp en SEIS **nunca recibió un mensaje como `type=notify`**
+(entrega en vivo) — todo llegaba como `type=append` (lote de sincronización, con minutos/horas de
+retraso), aunque WhatsApp mostraba el dispositivo "activo, justo ahora". Al principio se pensó que
+era un enfriamiento/debounce de WhatsApp por reiniciar el servicio demasiado seguido — **esa teoría
+era incorrecta**. La causa real: el socket se reconectaba solo cada ~50 minutos ("stream errored
+out", código 500) porque Baileys trataba un nodo `<ack class="status" type="media">` legítimo como
+si fuera un `<stream:error>` fatal — un bug de la versión instalada, `@whiskeysockets/baileys`
+`7.0.0-rc14` (previa a la primera versión estable, `7.0.0`, lanzada el 2026-12-01). Cada
+reconexión reiniciaba el ciclo de sincronización de historial, así que el socket nunca llegaba a un
+estado estable de entrega en vivo. Arreglado actualizando a `7.2.4` (`npm install
+@whiskeysockets/baileys@^7.2.4`) — el changelog de 7.0.1-7.2.4 documenta justo este tipo de fixes
+("keep-alive closes a dead connection", manejo de acks que antes tiraban un mensaje ya descifrado).
+Confirmado en vivo: primer `type=notify` real a los ~70s de reiniciar con la versión nueva, con
+respuesta del bot entregada 19s después.
+Lección: ante una conexión que "se ve activa" pero no entrega eventos en vivo, revisar primero si
+hay reconexiones internas periódicas en el log (no solo reinicios del servicio) antes de asumir
+limitación del lado del proveedor — y revisar la versión de la librería cuando sea un release
+candidate viejo.
 
 ## process/mcp-server-duplicado-resuelto-en-merge
 
