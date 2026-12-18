@@ -6,6 +6,11 @@ import type { AccessScope } from '../governance/contracts.js';
 import { whatsappBridge, type OfficeRuntime } from './office-runtime.js';
 import { summarizeOrder, extractOfficeFileIds, STATUS_CHECK_PATTERN } from './telegram.js';
 import { getOfficeFileForDelivery } from '../office/intelligence.js';
+import { maskJid, processWhatsAppOutboxOnce } from './whatsapp-outbox.js';
+import {
+  observeWhatsAppContact, observeWhatsAppGroup, observeWhatsAppGroupMember,
+  syncWhatsAppInboundAllowed,
+} from './whatsapp-contacts.js';
 
 // Puente de WhatsApp para el chat ASISTENTE, mismo criterio que el de Telegram (telegram.ts):
 // reusa summarizeOrder/STATUS_CHECK_PATTERN y el mismo OfficeRuntime que la API HTTP, nunca una
@@ -97,6 +102,9 @@ function extractText(msg: { message?: unknown }): string {
 
 export interface WhatsAppBridge {
   send: (jid: string, text: string) => void;
+  // Igual que send, pero espera el acuse de Baileys y devuelve el id del mensaje: es la ruta
+  // del envío gobernado (whatsapp-outbox.ts), donde el resultado queda auditado por fila.
+  sendAsync: (jid: string, text: string) => Promise<string | null>;
   // Mensaje por iniciativa propia al grupo de equipo (p.ej. el resultado de una rutina
   // programada) — no una respuesta a nada. No-op (con aviso en el log) sin teamGroupJid configurado.
   announce: (text: string) => void;
@@ -113,6 +121,11 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
   // Reasignado en cada reconexión (connect()); send() siempre lee la referencia vigente, nunca una
   // capturada de una conexión ya cerrada.
   let sock: WASocket | undefined;
+  // Solo con la conexión abierta se reclaman envíos aprobados de la bandeja de salida; si el
+  // socket está caído, la fila espera en 'approved' hasta reconectar o vencer, nunca se marca
+  // fallida por un corte transitorio.
+  let connected = false;
+  let drainingOutbox = false;
   // Jid propio ya normalizado (sin sufijo de dispositivo) — se fija cuando la conexión abre;
   // sin él no se puede saber si una mención en el grupo de equipo es al bot o a otra persona.
   // Dos identidades posibles para "soy yo": sock.user.id (formato @s.whatsapp.net) y
@@ -120,10 +133,79 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
   // grupo usando el lid, no el jid de número, así que hay que reconocerse en cualquiera de los dos.
   let myJids: Set<string> = new Set();
 
-  const send = (jid: string, text: string): void => {
-    sock?.sendMessage(jid, { text }).catch((error: unknown) =>
-      process.stderr.write(`WhatsApp: fallo mandando mensaje a ${jid}: ${error instanceof Error ? error.message : error}\n`));
+  const sendAsync = async (jid: string, text: string): Promise<string | null> => {
+    if (!sock || !connected) throw new Error('WhatsApp no está conectado');
+    const result = await sock.sendMessage(jid, { text });
+    return result?.key?.id ?? null;
   };
+
+  const send = (jid: string, text: string): void => {
+    sendAsync(jid, text).catch((error: unknown) =>
+      process.stderr.write(`WhatsApp: fallo mandando mensaje a ${maskJid(jid)}: ${error instanceof Error ? error.message : error}\n`));
+  };
+
+  // Despacha la bandeja de salida gobernada (envíos proactivos ya aprobados por un humano).
+  // Un drenado a la vez y pocos por vuelta: el orden de llegada se respeta y un lote grande no
+  // monopoliza el socket frente a las respuestas de DM.
+  const drainOutbox = async (): Promise<void> => {
+    if (drainingOutbox || !connected) return;
+    drainingOutbox = true;
+    try {
+      for (let i = 0; i < 5 && connected; i += 1) {
+        const result = await processWhatsAppOutboxOnce(pool, sendAsync);
+        if (result.outcome === 'idle') break;
+        if (result.record) {
+          process.stderr.write(
+            `WhatsApp: envío gobernado ${result.record.id} a ${result.record.recipientLabel} ` +
+            `(${result.record.recipientMasked}): ${result.outcome}\n`,
+          );
+        }
+      }
+    } catch (error) {
+      process.stderr.write(`WhatsApp: fallo despachando la bandeja de salida: ${error instanceof Error ? error.message : error}\n`);
+    } finally {
+      drainingOutbox = false;
+    }
+  };
+  // Directorio vivo: al conectar se refrescan todos los grupos donde participa el número del
+  // estudio (equipo, boletines de medios y demás) con su nombre real y participantes, y se
+  // refleja quién puede hablar por DM. Solo observa: nunca pisa nombre/tipo/temas confirmados.
+  const refreshDirectory = async (): Promise<void> => {
+    if (!sock || !connected) return;
+    try {
+      await syncWhatsAppInboundAllowed(pool, config.scope, config.allowedJids);
+      const groups = await sock.groupFetchAllParticipating();
+      let groupCount = 0;
+      for (const metadata of Object.values(groups)) {
+        groupCount += 1;
+        const isTeamGroup = metadata.id === config.teamGroupJid;
+        await observeWhatsAppGroup(pool, config.scope, {
+          jid: metadata.id,
+          subject: metadata.subject ?? null,
+          description: metadata.desc ?? null,
+          participantCount: metadata.participants?.length ?? metadata.size ?? 0,
+          announceOnly: Boolean(metadata.announce),
+        });
+        for (const participant of metadata.participants ?? []) {
+          const raw = (participant as { lid?: string }).lid ?? participant.id;
+          const jid = raw.includes('@') ? raw : `${raw}@lid`;
+          await observeWhatsAppGroupMember(pool, config.scope, {
+            groupJid: metadata.id, contactJid: jid, isAdmin: Boolean(participant.admin),
+          });
+          if (isTeamGroup) {
+            await observeWhatsAppContact(pool, config.scope, {
+              jid, inTeamGroup: true, isGroupAdmin: Boolean(participant.admin),
+            });
+          }
+        }
+      }
+      process.stderr.write(`WhatsApp: directorio refrescado (${groupCount} grupos)\n`);
+    } catch (error) {
+      process.stderr.write(`WhatsApp: fallo refrescando el directorio: ${error instanceof Error ? error.message : error}\n`);
+    }
+  };
+  const outboxTimer = setInterval(() => { void drainOutbox(); }, 5000);
+  outboxTimer.unref();
 
   const announce = (text: string): void => {
     if (!config.teamGroupJid) { process.stderr.write('WhatsApp: no hay grupo de equipo configurado (WHATSAPP_TEAM_GROUP_JID), no se pudo avisar\n'); return; }
@@ -223,6 +305,7 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
         qrcode.generate(qr, { small: true });
       }
       if (connection === 'close') {
+        connected = false;
         const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
         process.stderr.write(`WhatsApp: conexión cerrada (código ${statusCode}) — ¿reconectar? ${shouldReconnect}\n`);
@@ -232,8 +315,11 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
           process.stderr.write(`WhatsApp: sesión cerrada desde el teléfono; borra ${config.authDir} para volver a vincular.\n`);
         }
       } else if (connection === 'open') {
+        connected = true;
         myJids = new Set([sock?.user?.id, sock?.user?.lid].filter((v): v is string => Boolean(v)).map(normalizeJid));
         process.stderr.write('WhatsApp: conectado.\n');
+        void drainOutbox();
+        void refreshDirectory();
       }
     });
 
@@ -268,6 +354,11 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
           process.stderr.write(`WhatsApp: mensaje de remitente no autorizado ${remoteJid}, ignorado\n`);
           continue;
         }
+        void observeWhatsAppContact(pool, config.scope, {
+          jid: isGroupJid(remoteJid) ? (msg.key.participant ?? remoteJid) : remoteJid,
+          pushName: (msg as { pushName?: string }).pushName ?? null,
+          inTeamGroup: isGroupJid(remoteJid),
+        });
         handleIncoming(remoteJid, text);
       }
     });
@@ -275,5 +366,5 @@ export function startWhatsAppBridge(office: OfficeRuntime, config: WhatsAppConfi
 
   connect().catch((error: unknown) => process.stderr.write(`WhatsApp: no pudo arrancar el puente: ${error instanceof Error ? error.message : error}\n`));
 
-  return { send, announce };
+  return { send, sendAsync, announce };
 }

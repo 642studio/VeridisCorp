@@ -28,6 +28,12 @@ import { createEmbedder, embeddingProfileFromEnv } from './embeddings.js';
 import { exportAllValidatedToVault, vaultPathFromEnv } from './memory-export.js';
 import { startTelegramBridge, telegramConfigFromEnv, callTelegram, summarizeOrder, type TelegramConfig } from './telegram.js';
 import { startWhatsAppBridge, whatsappConfigFromEnv, type WhatsAppConfig } from './whatsapp.js';
+import { enqueueApprovedWhatsAppSend, getWhatsAppOutboxRecord, type WhatsAppOutboxRecord } from './whatsapp-outbox.js';
+import {
+ listWhatsAppContacts, listWhatsAppGroupMembers, listWhatsAppGroups, resolveWhatsAppGroup,
+ resolveWhatsAppRecipient,
+ upsertWhatsAppContactProfile, upsertWhatsAppGroupProfile,
+} from './whatsapp-contacts.js';
 import type { FireNotification } from './scheduler.js';
 
 // Un solo cliente OAuth2, un solo listener de autorización, un solo refresh token guardado
@@ -241,6 +247,112 @@ function combineNotifiers(fns: Array<((n: FireNotification) => void) | undefined
  return (n) => { for (const fn of active) fn(n); };
 }
 
+// Envío proactivo de WhatsApp con aprobación humana previa (ver whatsapp-outbox.ts y
+// docs/whatsapp-envio-gobernado.md). Es un comando administrativo local, como provision:
+// nunca se expone por HTTP ni lo invocan agentes. Quien lo corre ya obtuvo la aprobación del
+// texto exacto fuera de Corp (hoy: Adrian aprobando en su chat con Muse) y la declara en el
+// archivo de entrada; el puente en el servicio despacha la fila encolada por su socket ya
+// conectado, sin pausar el servicio ni abrir una segunda sesión.
+async function whatsappSendApproved(pool: Pool, file: string) {
+ try {
+  const input = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+  const queued = await enqueueApprovedWhatsAppSend(pool, companyMemoryScope(), input);
+  process.stderr.write(`Envío gobernado encolado: ${queued.id} a ${queued.recipientLabel} (${queued.recipientMasked})${queued.duplicate ? ' (duplicado, ya existía)' : ''}\n`);
+  const deadline = Date.now() + 90000;
+  let record: WhatsAppOutboxRecord = queued;
+  while (record.status === 'approved' || record.status === 'sending') {
+   if (Date.now() > deadline) break;
+   await new Promise((resolve) => setTimeout(resolve, 2000));
+   record = (await getWhatsAppOutboxRecord(pool, queued.id)) ?? record;
+  }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+  if (record.status !== 'sent') process.exitCode = 1;
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`No se encoló el envío de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
+async function whatsappOutboxStatus(pool: Pool, id: string) {
+ try {
+  const record = await getWhatsAppOutboxRecord(pool, id);
+  if (!record) { process.stderr.write('Envío no encontrado.\n'); process.exitCode = 1; return; }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+ } catch (error) {
+  process.stderr.write(`No se pudo leer el envío: ${error instanceof Error ? error.message : 'error desconocido'}\n`);
+  process.exitCode = 1;
+ }
+}
+
+// Directorio de WhatsApp (personas y grupos por tema, ver whatsapp-contacts.ts). Comandos
+// administrativos locales: listar va enmascarado, y enviar por nombre resuelve el JID dentro
+// del servidor para que los numeros nunca pasen por el chat.
+async function whatsappDirectory(pool: Pool, command: string, arg?: string) {
+ try {
+  const scope = companyMemoryScope();
+  if (command === 'whatsapp-contacts') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppContacts(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-group-members') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppGroupMembers(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-groups') {
+   process.stdout.write(`${JSON.stringify(await listWhatsAppGroups(pool, scope, arg), null, 1)}\n`);
+  } else if (command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
+   if (!arg) throw new Error(`Uso: ${command} archivo.json`);
+   const input = JSON.parse(readFileSync(arg, 'utf8')) as unknown;
+   const saved = command === 'whatsapp-contact-set'
+    ? await upsertWhatsAppContactProfile(pool, scope, input)
+    : await upsertWhatsAppGroupProfile(pool, scope, input);
+   process.stdout.write(`${JSON.stringify(saved)}\n`);
+  }
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`Directorio de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
+// Envio gobernado resolviendo destinatario por nombre del directorio (persona o grupo).
+// El archivo trae messages/requestedBy/approval/idempotencyKey y targetType opcional
+// ('contact' por defecto, 'group' para grupos como los de boletines).
+async function whatsappSendTo(pool: Pool, label: string, file: string) {
+ try {
+  const scope = companyMemoryScope();
+  const input = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  const target = input.targetType === 'group'
+   ? await resolveWhatsAppGroup(pool, scope, label)
+   : await resolveWhatsAppRecipient(pool, scope, label);
+  const { targetType: _ignored, ...rest } = input;
+  const queued = await enqueueApprovedWhatsAppSend(pool, scope, {
+   ...rest, recipientJid: target.jid, recipientLabel: target.label,
+  });
+  process.stderr.write(`Envio gobernado encolado: ${queued.id} a ${queued.recipientLabel} (${queued.recipientMasked})\n`);
+  if (queued.sendAfter && Date.parse(queued.sendAfter) > Date.now()) {
+   process.stdout.write(`${JSON.stringify(queued)}\n`);
+   return;
+  }
+  const deadline = Date.now() + 90000;
+  let record: WhatsAppOutboxRecord = queued;
+  while (record.status === 'approved' || record.status === 'sending') {
+   if (Date.now() > deadline) break;
+   await new Promise((resolve) => setTimeout(resolve, 2000));
+   record = (await getWhatsAppOutboxRecord(pool, queued.id)) ?? record;
+  }
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+  if (record.status !== 'sent') process.exitCode = 1;
+ } catch (error) {
+  const message = error instanceof z.ZodError
+   ? error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')
+   : error instanceof Error ? error.message : 'error desconocido';
+  process.stderr.write(`No se encolo el envio de WhatsApp: ${message}\n`);
+  process.exitCode = 1;
+ }
+}
+
 async function main() {
  const [command, configFile, tokenFile] = process.argv.slice(2);
  if (!process.env.DATABASE_URL) throw new Error('Falta DATABASE_URL');
@@ -348,6 +460,22 @@ async function main() {
  }
  try {
   if (command === 'migrate') { await migrate(pool); await new PostgresSaver(pool).setup(); return; }
+  if (command === 'whatsapp-send-approved') {
+   if (!configFile) throw new Error('Uso: whatsapp-send-approved archivo.json');
+   await whatsappSendApproved(pool, configFile); return;
+  }
+  if (command === 'whatsapp-outbox-status') {
+   if (!configFile) throw new Error('Uso: whatsapp-outbox-status <id>');
+   await whatsappOutboxStatus(pool, configFile); return;
+  }
+  if (command === 'whatsapp-contacts' || command === 'whatsapp-groups' || command === 'whatsapp-group-members'
+   || command === 'whatsapp-contact-set' || command === 'whatsapp-group-set') {
+   await whatsappDirectory(pool, command, configFile); return;
+  }
+  if (command === 'whatsapp-send-to') {
+   if (!configFile || !tokenFile) throw new Error('Uso: whatsapp-send-to "Nombre o grupo" archivo.json');
+   await whatsappSendTo(pool, configFile, tokenFile); return;
+  }
   if (command === 'gmail-authorize') { await gmailAuthorize(pool); return; }
   if (command === 'meta-authorize') { await metaAuthorize(pool); return; }
   if (command === 'export-memory') {
@@ -375,7 +503,7 @@ async function main() {
    process.stderr.write(`\nSi no se puede escanear, el secreto manual es: ${secret}\nRespaldo guardado en el archivo privado indicado.\n`);
    return;
   }
-  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory');
+  if (command !== 'provision' || !configFile || !tokenFile) throw new Error('Uso: migrate | serve | provision config.json archivo-de-token | totp-enroll config.json archivo-de-respaldo.txt | gmail-authorize | meta-authorize | export-memory | whatsapp-send-approved archivo.json | whatsapp-outbox-status <id> | whatsapp-contacts [tema] | whatsapp-groups [tema] | whatsapp-contact-set archivo.json | whatsapp-group-set archivo.json | whatsapp-send-to "Nombre" archivo.json');
   const config = z.object({ principal: Principal, scope: AccessScope, expiresAt: z.iso.datetime({ offset: true }),
    permissions: z.array(z.object({ principal: Principal, operations: z.array(Operation).min(1), resourceType: z.string(), resourceIds: z.array(z.string()).min(1) }).strict()),
   }).strict().parse(JSON.parse(readFileSync(configFile, 'utf8')));

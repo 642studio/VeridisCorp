@@ -86,6 +86,78 @@ CREATE TABLE IF NOT EXISTS veridis_runtime_v1.scheduled_tasks (
 );
 CREATE INDEX IF NOT EXISTS runtime_scheduled_tasks_scope ON veridis_runtime_v1.scheduled_tasks(scope_key, created_at DESC);
 CREATE INDEX IF NOT EXISTS runtime_scheduled_tasks_enabled ON veridis_runtime_v1.scheduled_tasks(enabled) WHERE enabled;
+-- Bandeja de salida de WhatsApp con aprobación humana previa (src/runtime/whatsapp-outbox.ts):
+-- una fila es el texto EXACTO que un humano aprobó para un destinatario, atado por
+-- content_hash; el puente en el servicio la despacha por su socket ya conectado y deja el
+-- resultado aquí. idempotency_key evita duplicar el mismo envio si quien encola reintenta.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_outbox (
+ id uuid PRIMARY KEY, scope_key text NOT NULL, scope jsonb NOT NULL,
+ recipient_jid text NOT NULL, recipient_label text NOT NULL,
+ messages jsonb NOT NULL, content_hash text NOT NULL,
+ status text NOT NULL CHECK (status IN ('approved','sending','sent','failed','expired')),
+ requested_by jsonb NOT NULL, approved_by jsonb NOT NULL,
+ approval_source text NOT NULL, approval_note text NULL,
+ approved_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
+ idempotency_key text NOT NULL UNIQUE,
+ attempts integer NOT NULL DEFAULT 0,
+ provider_message_ids jsonb NOT NULL DEFAULT '[]',
+ last_error text NULL,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ sent_at timestamptz NULL
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_pending ON veridis_runtime_v1.whatsapp_outbox(status, created_at) WHERE status = 'approved';
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_outbox_scope ON veridis_runtime_v1.whatsapp_outbox(scope_key, created_at DESC);
+ALTER TABLE veridis_runtime_v1.whatsapp_outbox ADD COLUMN IF NOT EXISTS send_after timestamptz NULL;
+-- Directorio de WhatsApp (src/runtime/whatsapp-contacts.ts): quien es cada JID, su tipo,
+-- rol y temas, para resolver destinatario por persona/tema sin numeros en el chat. El JID
+-- completo vive solo aqui; CLI y logs muestran la version enmascarada. push_name y
+-- last_seen_at los mantiene el puente con lo que ve en vivo; label/kind/topics los confirma
+-- un humano y el puente nunca los pisa.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_contacts (
+ scope_key text NOT NULL, scope jsonb NOT NULL, jid text NOT NULL,
+ label text NULL, kind text NOT NULL DEFAULT 'unknown'
+   CHECK (kind IN ('self','team','freelancer','client','unknown')),
+ role text NULL, topics jsonb NOT NULL DEFAULT '[]', push_name text NULL,
+ inbound_allowed boolean NOT NULL DEFAULT false,
+ outbound_enabled boolean NOT NULL DEFAULT true,
+ in_team_group boolean NOT NULL DEFAULT false,
+ is_group_admin boolean NOT NULL DEFAULT false,
+ notes text NULL, confirmed_at timestamptz NULL, last_seen_at timestamptz NULL,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY (scope_key, jid)
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_contacts_kind ON veridis_runtime_v1.whatsapp_contacts(scope_key, kind, label);
+-- Grupos de WhatsApp del numero del estudio: equipo interno, boletines para medios y demas.
+-- subject/description/participantes vienen de WhatsApp al conectar; kind/topics los confirma
+-- un humano. Enviar a un grupo pasa por la misma bandeja gobernada que a una persona.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_groups (
+ scope_key text NOT NULL, scope jsonb NOT NULL, jid text NOT NULL,
+ subject text NULL, label text NULL, description text NULL,
+ kind text NOT NULL DEFAULT 'unknown'
+   CHECK (kind IN ('team','bulletin','media','client','community','unknown')),
+ topics jsonb NOT NULL DEFAULT '[]',
+ participant_count integer NOT NULL DEFAULT 0,
+ announce_only boolean NOT NULL DEFAULT false,
+ outbound_enabled boolean NOT NULL DEFAULT true,
+ notes text NULL, confirmed_at timestamptz NULL, last_seen_at timestamptz NULL,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY (scope_key, jid)
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_groups_kind ON veridis_runtime_v1.whatsapp_groups(scope_key, kind, subject);
+-- Membresia de grupos: quien esta en cada grupo, aparte del directorio de personas para no
+-- llenarlo de desconocidos. Sirve para identificar contactos de cliente en los grupos
+-- "Cliente x 642 Studio" cruzando con Core; solo se promueve a contacto quien se identifica.
+CREATE TABLE IF NOT EXISTS veridis_runtime_v1.whatsapp_group_members (
+ scope_key text NOT NULL, scope jsonb NOT NULL,
+ group_jid text NOT NULL, contact_jid text NOT NULL,
+ is_admin boolean NOT NULL DEFAULT false,
+ last_seen_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY (scope_key, group_jid, contact_jid)
+);
+CREATE INDEX IF NOT EXISTS runtime_whatsapp_group_members_group ON veridis_runtime_v1.whatsapp_group_members(scope_key, group_jid);
 -- Archivos reales que produce una tarea de office/ (hoy solo pdf.generate). Los bytes viven en
 -- Postgres (bytea), igual que artifacts.content hoy vive como texto — una sola fuente de verdad,
 -- sin directorio aparte que aprovisionar ni respaldar. input_hash hace la herramienta idempotente
